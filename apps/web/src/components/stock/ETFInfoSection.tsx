@@ -374,7 +374,9 @@ export default function ETFInfoSection({ symbol }: { symbol: string }) {
         return false;
       }
       const w = Number(h.weight);
-      return Number.isFinite(w) && w > 0;
+      const hasShares = Number(h.shares_lots) > 0 || Number(h.shares) > 0;
+      const isCleared = h.status === "REDUCE" && Number(h.shares_change) < 0;
+      return (Number.isFinite(w) && w > 0) || hasShares || isCleared;
     });
     const aumB = parseAumBillions(data.aum);
 
@@ -516,7 +518,13 @@ export default function ETFInfoSection({ symbol }: { symbol: string }) {
     const part3Title = `3. ${cleanCode} 核心成分股調倉穿透與操作建議`;
     const part3Text =
       top3.length > 0
-        ? `${cleanCode} 前三大核心成分股為 ${topNames}（合計佔比達 ${totalTop3Weight.toFixed(2)}%）。今日隨基金申贖與權重再平衡，主力被動資金集中於 ${top3[0].name}(${top3[0].symbol}，今日估計${top3[0].shares_change >= 0 ? `加碼 +${top3[0].shares_change.toLocaleString()}` : `調節 ${top3[0].shares_change.toLocaleString()}`} 張)，操作上建議同步追蹤上述高權重成分股之法人買賣超動向。`
+        ? `${cleanCode} 前三大核心成分股為 ${topNames}（合計佔比達 ${totalTop3Weight.toFixed(2)}%）。最新申報日中，第一大權重股 ${top3[0].name}(${top3[0].symbol}) ${
+            top3[0].shares_change > 0
+              ? `加碼 +${top3[0].shares_change.toLocaleString()} 張`
+              : top3[0].shares_change < 0
+              ? `減碼 ${top3[0].shares_change.toLocaleString()} 張`
+              : `持股張數維持不變`
+          }，操作上建議同步追蹤上述高權重成分股之法人買賣超動向。`
         : `${cleanCode} 屬「${data.category}」（配息機制：${data.dividend_freq}），建議搭配 20MA 月線乖離率（目前 ${fmtPct(bias20)}）與年化波動率（${fmtPct(data.performance?.volatility_annual, false)}）進行波段部位控管。`;
 
     return { part1Title, part1Text, part2Title, part2Text, part3Title, part3Text };
@@ -866,7 +874,7 @@ export default function ETFInfoSection({ symbol }: { symbol: string }) {
                         )}
                         {isReduce && (
                           <span className="px-1 py-0.2 text-[9px] font-bold rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shrink-0">
-                            減碼
+                            {h.shares_held === 0 ? "清倉" : "減碼"}
                           </span>
                         )}
                         {!isNew && !isAdd && !isReduce && (

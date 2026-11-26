@@ -1322,7 +1322,7 @@ export default function EtfCapitalFlowTracker({
         ? liveHoldingDetail.holdings
         : prof?.holdings && prof.holdings.length > 0
         ? prof.holdings
-        : ETF_PORTFOLIO_DELTAS[selectedHoldingEtf]?.holdings || []
+        : []
     ).filter((h: any) => {
       const sym = String(h?.symbol || "").trim();
       if (!sym) return false;
@@ -1338,7 +1338,9 @@ export default function EtfCapitalFlowTracker({
         return false;
       }
       const w = Number(h.weight);
-      return Number.isFinite(w) && w > 0;
+      const hasShares = Number(h.shares_lots) > 0 || Number(h.shares) > 0;
+      const isCleared = h.status === "REDUCE" && Number(h.shares_change) < 0;
+      return (Number.isFinite(w) && w > 0) || hasShares || isCleared;
     });
 
     const holdingsList: EtfHoldingDelta[] = rawHoldings.map((h: any, idx: number) => {

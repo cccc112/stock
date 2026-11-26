@@ -169,14 +169,19 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
     setIsTriggeringNotify(true);
     setNotifyFeedback("");
     try {
-      const holdings = await refreshSyncedHoldingsFromApi(1500);
+      const holdings = await refreshSyncedHoldingsFromApi(6500);
+      const token = typeof window !== "undefined" ? localStorage.getItem("stock_google_id_token") : null;
       const res = await fetch("/api/line/auto-notify", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({ holdings }),
       });
       const data = await res.json();
       if (data?.success && data.target) {
+        const sentHoldingsCount = Array.isArray(data.holdings) ? data.holdings.length : holdings.length;
         const logItem: AutoPushLog = {
           symbol: data.target.symbol,
           name: data.target.name,
@@ -188,7 +193,9 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
         setLastPushLog(logItem);
         localStorage.setItem("last_line_auto_push_log", JSON.stringify(logItem));
         setNotifyFeedback(
-          `✅ 已通報「當日熱門10檔 + 庫存 ${holdings.length} 檔消息」至 LINE！（領頭：${logItem.symbol} ${logItem.name} $${logItem.price}）`
+          sentHoldingsCount > 0
+            ? `✅ 已通報「庫存 ${sentHoldingsCount} 檔消息 + 當日熱門10檔」至 LINE！（已附帶 ${data.holdingNewsCount || 0} 則庫存相關新聞）`
+            : `✅ 已通報當日熱門10檔至 LINE！（尚未偵測到庫存持股，請先至「投資組合」新增持股）`
         );
       } else {
         setNotifyFeedback(`⚠️ 通報失敗：${data?.error || "請確認 LINE 官方帳號權限"}`);

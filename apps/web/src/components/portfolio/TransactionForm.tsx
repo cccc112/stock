@@ -3,6 +3,7 @@ import { useState, useEffect } from "react";
 import Modal from "@/components/ui/Modal";
 import Button from "@/components/ui/Button";
 import { apiPortfolio } from "@/lib/api";
+import { upsertLocalRealHoldingFromTx } from "@/lib/holdingsSync";
 
 interface TransactionFormProps {
   isOpen: boolean;
@@ -67,6 +68,13 @@ export default function TransactionForm({ isOpen, onClose, defaultSymbol }: Tran
         fee,
         tax,
         date
+      });
+      upsertLocalRealHoldingFromTx({
+        symbol,
+        market,
+        type: action,
+        price: Number(price),
+        shares: Number(shares),
       });
       setSuccess(true);
       setTimeout(() => {

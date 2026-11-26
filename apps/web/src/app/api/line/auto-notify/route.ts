@@ -1,150 +1,28 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveChannelAccessToken } from "@/app/api/line/push/route";
 import {
+  createHoldingsOnlyFlexCard,
   createHotAndHoldingsDailyFlex,
-  type HoldingLineItem,
   type HotRankLineItem,
 } from "@/lib/line/flexCards";
+import {
+  enrichHoldingsWithLivePrices,
+  fetchHoldingsFromBackend,
+  fetchHoldingsNews,
+  mergeHoldingsSources,
+  type IncomingHolding,
+} from "@/lib/line/holdingsFeed";
 import { getTwMarketPhase } from "@/lib/marketHours";
 import { fetchStockNewsQuery } from "@/lib/stockNews";
-import {
-  enrichAllWithRealtimeTwse,
-  getCachedTwMarketData,
-  getRealtimeMarketRankings,
-  type RankedStockItem,
-} from "@/lib/twRankings";
+import { getRealtimeMarketRankings } from "@/lib/twRankings";
 
 export const dynamic = "force-dynamic";
 
-interface IncomingHolding {
-  symbol: string;
-  name?: string;
-  shares?: number;
-  avg_price?: number;
-  current_price?: number;
-  pnl_pct?: number;
-  source?: string;
-}
-
-async function fetchYahooSingleQuote(symbol: string): Promise<{
-  price: number;
-  changePct: number;
-  name?: string;
-} | null> {
-  try {
-    const res = await fetch(
-      `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
-        symbol
-      )}?range=1d&interval=1d`,
-      {
-        headers: { "User-Agent": "Mozilla/5.0" },
-        cache: "no-store",
-        signal: AbortSignal.timeout(3000),
-      }
-    );
-    if (!res.ok) return null;
-    const json = await res.json();
-    const meta = json?.chart?.result?.[0]?.meta;
-    const price = Number(meta?.regularMarketPrice);
-    const prev = Number(meta?.chartPreviousClose) || price;
-    if (!(price > 0)) return null;
-    const changePct = prev > 0 ? Number((((price - prev) / prev) * 100).toFixed(2)) : 0;
-    return {
-      price,
-      changePct,
-      name: meta?.shortName || meta?.symbol,
-    };
-  } catch {
-    return null;
-  }
-}
-
-async function enrichHoldings(rawHoldings: IncomingHolding[]): Promise<HoldingLineItem[]> {
-  if (!Array.isArray(rawHoldings) || rawHoldings.length === 0) return [];
-
-  const uniqueMap = new Map<string, IncomingHolding>();
-  for (const h of rawHoldings) {
-    const sym = String(h?.symbol || "").trim().toUpperCase();
-    const shares = Number(h?.shares ?? 0);
-    if (!sym || shares <= 0) continue;
-    if (!uniqueMap.has(sym)) uniqueMap.set(sym, { ...h, symbol: sym, shares });
-  }
-  const list = Array.from(uniqueMap.values()).slice(0, 10);
-  if (list.length === 0) return [];
-
-  const twCodes = list.filter((h) => /^\d{4,6}[A-Z]?$/i.test(h.symbol));
-  const nonTwList = list.filter((h) => !/^\d{4,6}[A-Z]?$/i.test(h.symbol));
-
-  const twLiveMap = new Map<string, RankedStockItem>();
-  if (twCodes.length > 0) {
-    const marketCache = await getCachedTwMarketData().catch(() => null);
-    const knownByCode = new Map<string, RankedStockItem>();
-    const tpexSet = new Set<string>();
-    for (const s of marketCache?.twseAll || []) knownByCode.set(s.symbol, s);
-    for (const s of marketCache?.tpexAll || []) {
-      knownByCode.set(s.symbol, s);
-      tpexSet.add(s.symbol);
-    }
-
-    const candidates: RankedStockItem[] = twCodes.map((h) => {
-      const found = knownByCode.get(h.symbol);
-      if (found) return found;
-      return {
-        symbol: h.symbol,
-        name: h.name || h.symbol,
-        market: "TWSE",
-        price: Number(h.current_price || h.avg_price || 0),
-        change: 0,
-        change_pct: 0,
-        volume: 0,
-        volume_lots: 0,
-        turnover_b: 0,
-        date: "",
-        stale: false,
-        is_etf: h.symbol.startsWith("00"),
-      };
-    });
-
-    const enriched = await enrichAllWithRealtimeTwse(candidates, tpexSet);
-    for (const [k, v] of enriched.entries()) twLiveMap.set(k, v);
-  }
-
-  const nonTwLiveMap = new Map<string, { price: number; changePct: number; name?: string }>();
-  if (nonTwList.length > 0) {
-    await Promise.allSettled(
-      nonTwList.map(async (h) => {
-        const q = await fetchYahooSingleQuote(h.symbol);
-        if (q) nonTwLiveMap.set(h.symbol, q);
-      })
-    );
-  }
-
-  return list.map((h) => {
-    const tw = twLiveMap.get(h.symbol);
-    const nonTw = nonTwLiveMap.get(h.symbol);
-    const livePrice = tw?.price || nonTw?.price || Number(h.current_price || 0);
-    const changePct = tw ? tw.change_pct : nonTw ? nonTw.changePct : 0;
-    const avgPrice = Number(h.avg_price || 0);
-    const pnlPct =
-      avgPrice > 0 && livePrice > 0
-        ? Number((((livePrice - avgPrice) / avgPrice) * 100).toFixed(2))
-        : typeof h.pnl_pct === "number"
-        ? h.pnl_pct
-        : undefined;
-
-    return {
-      symbol: h.symbol,
-      name: tw?.name || h.name || nonTw?.name || h.symbol,
-      shares: Number(h.shares || 0),
-      price: livePrice,
-      changePct,
-      pnlPct,
-      source: h.source,
-    };
-  });
-}
-
-async function runAutoNotify(holdingsInput?: IncomingHolding[]) {
+async function runAutoNotify(options?: {
+  holdingsInput?: IncomingHolding[];
+  authHeader?: string | null;
+  mode?: "hot10_and_holdings" | "holdings_only";
+}) {
   const tokenRes = await resolveChannelAccessToken();
   if (!tokenRes.token) {
     return NextResponse.json(
@@ -156,11 +34,73 @@ async function runAutoNotify(holdingsInput?: IncomingHolding[]) {
     );
   }
 
-  // 1. 取得當日即時熱門排行榜（上市+上櫃成交量前 10 大）與同步庫存
-  const [rankings, enrichedHoldings] = await Promise.all([
-    getRealtimeMarketRankings({ limit: 10, sortBy: "volume" }),
-    enrichHoldings(holdingsInput || []),
+  const mode = options?.mode === "holdings_only" ? "holdings_only" : "hot10_and_holdings";
+
+  // 1. 永遠並行從後端 DB 拉取真實/模擬庫存，並與前端傳入庫存合併（徹底解決 Cron GET 或前端逾時遺漏庫存）
+  const [rankings, backendHoldings] = await Promise.all([
+    mode === "holdings_only"
+      ? Promise.resolve({ twse: [], tpex: [], date: "" })
+      : getRealtimeMarketRankings({ limit: 10, sortBy: "volume" }),
+    fetchHoldingsFromBackend(options?.authHeader, 8000),
   ]);
+
+  const mergedRawHoldings = mergeHoldingsSources(options?.holdingsInput, backendHoldings);
+  const enrichedHoldings = await enrichHoldingsWithLivePrices(mergedRawHoldings);
+
+  const phase = getTwMarketPhase();
+  const dateStr = rankings.date || phase.clock.dateStr;
+  const timeLabel = phase.clock.formattedTime.slice(0, 5);
+
+  // 專屬「只傳庫存消息」模式
+  if (mode === "holdings_only") {
+    const holdingNews = await fetchHoldingsNews(enrichedHoldings, 4);
+    const flexMsg = createHoldingsOnlyFlexCard({
+      date: dateStr,
+      timeLabel,
+      holdings: enrichedHoldings,
+      holdingNews,
+    });
+
+    const lineRes = await fetch("https://api.line.me/v2/bot/message/broadcast", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${tokenRes.token}`,
+      },
+      body: JSON.stringify({ messages: [flexMsg] }),
+    });
+
+    if (!lineRes.ok) {
+      const errData = await lineRes.json().catch(() => ({}));
+      return NextResponse.json(
+        {
+          success: false,
+          error: errData.message || `LINE Broadcast 失敗 (${lineRes.status})`,
+        },
+        { status: lineRes.status }
+      );
+    }
+
+    const first = enrichedHoldings[0];
+    return NextResponse.json({
+      success: true,
+      mode: "holdings_only",
+      notifiedAt: new Date().toISOString(),
+      date: dateStr,
+      target: first
+        ? {
+            symbol: first.symbol,
+            name: first.name,
+            price: first.price,
+            changePct: first.changePct,
+            volumeLots: 0,
+          }
+        : null,
+      holdings: enrichedHoldings,
+      holdingNewsCount: holdingNews.length,
+      triggerName: `庫存持股即時消息 (${enrichedHoldings.length}檔)`,
+    });
+  }
 
   const combinedHot = [...(rankings.twse || []), ...(rankings.tpex || [])]
     .filter((s) => s.price > 0)
@@ -170,7 +110,7 @@ async function runAutoNotify(holdingsInput?: IncomingHolding[]) {
         (b.turnover_b || 0) - (a.turnover_b || 0)
     );
 
-  // 去重取嚴格前 10 檔
+  // 去重取完整前 10 檔
   const seenHot = new Set<string>();
   const hotTop10: HotRankLineItem[] = [];
   for (const s of combinedHot) {
@@ -187,35 +127,27 @@ async function runAutoNotify(holdingsInput?: IncomingHolding[]) {
     if (hotTop10.length >= 10) break;
   }
 
-  if (hotTop10.length === 0) {
+  if (hotTop10.length === 0 && enrichedHoldings.length === 0) {
     return NextResponse.json(
-      { success: false, error: "目前無法取得當日熱門 10 檔行情資料" },
+      { success: false, error: "目前無法取得當日熱門 10 檔與庫存行情資訊" },
       { status: 500 }
     );
   }
 
-  // 2. 抓取「當天熱門 10 檔」與「使用者庫存持股」最新新聞快訊
+  // 2. 平行抓取「當天熱門 10 檔」與「使用者庫存持股」最新財經快訊
   const hotQuery = hotTop10
     .slice(0, 3)
     .map((s) => `${s.name} ${s.symbol}`)
     .join(" OR ");
-  const holdingQuery =
-    enrichedHoldings.length > 0
-      ? enrichedHoldings
-          .slice(0, 4)
-          .map((h) => `${h.name} ${h.symbol}`)
-          .join(" OR ")
-      : "";
 
   const [hotNews, holdingNews] = await Promise.all([
-    fetchStockNewsQuery(hotQuery, 3),
-    holdingQuery ? fetchStockNewsQuery(holdingQuery, 3) : Promise.resolve([]),
+    hotQuery ? fetchStockNewsQuery(hotQuery, 3) : Promise.resolve([]),
+    fetchHoldingsNews(enrichedHoldings, 4),
   ]);
 
-  const phase = getTwMarketPhase();
   const flexMsg = createHotAndHoldingsDailyFlex({
-    date: rankings.date || phase.clock.dateStr,
-    timeLabel: phase.clock.formattedTime.slice(0, 5),
+    date: dateStr,
+    timeLabel,
     marketStatusLabel: phase.label,
     hotTop10,
     hotNews,
@@ -244,20 +176,31 @@ async function runAutoNotify(holdingsInput?: IncomingHolding[]) {
   }
 
   const top1 = hotTop10[0];
+  const firstHolding = enrichedHoldings[0];
   const triggerName = `當日熱門10檔 + 庫存(${enrichedHoldings.length}檔)消息`;
 
   return NextResponse.json({
     success: true,
     mode: "hot10_and_holdings",
     notifiedAt: new Date().toISOString(),
-    date: rankings.date || phase.clock.dateStr,
-    target: {
-      symbol: top1.symbol,
-      name: top1.name,
-      price: top1.price,
-      changePct: top1.changePct,
-      volumeLots: top1.volumeLots,
-    },
+    date: dateStr,
+    target: top1
+      ? {
+          symbol: top1.symbol,
+          name: top1.name,
+          price: top1.price,
+          changePct: top1.changePct,
+          volumeLots: top1.volumeLots,
+        }
+      : firstHolding
+      ? {
+          symbol: firstHolding.symbol,
+          name: firstHolding.name,
+          price: firstHolding.price,
+          changePct: firstHolding.changePct,
+          volumeLots: 0,
+        }
+      : null,
     hotTop10,
     holdings: enrichedHoldings,
     hotNewsCount: hotNews.length,
@@ -266,12 +209,22 @@ async function runAutoNotify(holdingsInput?: IncomingHolding[]) {
   });
 }
 
-export async function GET() {
-  return runAutoNotify();
+export async function GET(req: NextRequest) {
+  const modeParam = req.nextUrl.searchParams.get("mode");
+  const mode = modeParam === "holdings_only" ? "holdings_only" : "hot10_and_holdings";
+  return runAutoNotify({
+    authHeader: req.headers.get("authorization"),
+    mode,
+  });
 }
 
 export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => ({}));
   const holdings = Array.isArray(body?.holdings) ? body.holdings : [];
-  return runAutoNotify(holdings);
+  const mode = body?.mode === "holdings_only" ? "holdings_only" : "hot10_and_holdings";
+  return runAutoNotify({
+    holdingsInput: holdings,
+    authHeader: req.headers.get("authorization"),
+    mode,
+  });
 }

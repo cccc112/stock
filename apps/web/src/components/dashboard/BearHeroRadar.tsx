@@ -39,16 +39,23 @@ export default function BearHeroRadar() {
     setPushing(true);
     setPushResult("");
     try {
-      const holdings = await refreshSyncedHoldingsFromApi(1500);
+      const holdings = await refreshSyncedHoldingsFromApi(6500);
+      const token = typeof window !== "undefined" ? localStorage.getItem("stock_google_id_token") : null;
       const res = await fetch("/api/line/auto-notify", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({ holdings }),
       });
       const data = await res.json();
       if (data?.success && data.target) {
+        const sentHoldingsCount = Array.isArray(data.holdings) ? data.holdings.length : holdings.length;
         setPushResult(
-          `已推播「當日熱門 10 檔 + 庫存 ${holdings.length} 檔消息」至 LINE！（領頭：${data.target.symbol} ${data.target.name}）`
+          sentHoldingsCount > 0
+            ? `已推播「庫存 ${sentHoldingsCount} 檔消息 + 當日熱門 10 檔」至 LINE！`
+            : `已推播當日熱門 10 檔至 LINE！（尚未偵測到庫存，請至「投資組合」新增持股）`
         );
       } else {
         setPushResult(data?.error || "推播失敗，請確認 LINE 設定");

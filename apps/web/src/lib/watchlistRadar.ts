@@ -93,7 +93,9 @@ export function isMarketTradingHours(): boolean {
  * 全自選股池背景自動量化雷達掃描
  */
 export async function runWatchlistRadarScan(): Promise<RadarAlertEvent[]> {
-  const symbols = getWatchlistSymbols();
+  const holdingSyms = getSyncedHoldings().map((h) => h.symbol.trim().toUpperCase());
+  const holdingSymSet = new Set(holdingSyms);
+  const symbols = Array.from(new Set([...holdingSyms, ...getWatchlistSymbols()]));
   if (!symbols || symbols.length === 0) return [];
 
   const now = Date.now();
@@ -229,9 +231,26 @@ export async function runWatchlistRadarScan(): Promise<RadarAlertEvent[]> {
         if (now - lastTriggered > COOLDOWN_MS) {
           symbolSignals.push({
             ruleId,
-            title: `自選股強勢放量突破`,
+            title: holdingSymSet.has(symbol) ? `庫存股強勢急拉` : `自選股強勢放量突破`,
             message: `當日大漲 +${changePct}%，目前報價 $${price}，多方買盤強勁`,
             type: "up",
+          });
+          cooldownMap[cooldownKey] = now;
+        }
+      }
+
+      // 6. 庫存持股專屬盤中顯著波動提醒（±2.5% 即主動示警，確保庫存異動不漏報）
+      if (holdingSymSet.has(symbol) && Math.abs(changePct) >= 2.5 && symbolSignals.length === 0) {
+        const ruleId = changePct > 0 ? "holding_up_move" : "holding_down_move";
+        const cooldownKey = `${symbol}_${ruleId}`;
+        const lastTriggered = cooldownMap[cooldownKey] || 0;
+
+        if (now - lastTriggered > COOLDOWN_MS) {
+          symbolSignals.push({
+            ruleId,
+            title: changePct > 0 ? `庫存持股盤中走強` : `庫存持股盤中回檔警示`,
+            message: `您的庫存標的 ${name} 目前 $${price}（${changePct >= 0 ? "+" : ""}${changePct}%），請留意部位損益與關鍵支撐`,
+            type: changePct > 0 ? "up" : "down",
           });
           cooldownMap[cooldownKey] = now;
         }

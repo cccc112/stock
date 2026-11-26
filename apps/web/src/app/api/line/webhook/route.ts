@@ -3,7 +3,15 @@ import crypto from "crypto";
 import {
   createWelcomeFlexCard,
   createRadarAlertFlexCard,
+  createHoldingsOnlyFlexCard,
 } from "@/lib/line/flexCards";
+import {
+  enrichHoldingsWithLivePrices,
+  fetchHoldingsFromBackend,
+  fetchHoldingsNews,
+  mergeHoldingsSources,
+} from "@/lib/line/holdingsFeed";
+import { getTwMarketPhase } from "@/lib/marketHours";
 
 import { resolveChannelAccessToken, findChannelCredentials } from "../push/route";
 
@@ -267,6 +275,23 @@ export async function POST(req: NextRequest) {
           continue;
         }
 
+        // A2. 查詢庫存持股即時消息 (輸入：庫存 / 持股 / 投資組合 / PORTFOLIO / HOLDINGS)
+        if (/^(\/?(庫存|我的庫存|持股|我的持股|投資組合|PORTFOLIO|HOLDINGS))$/.test(userText)) {
+          const backendHoldings = await fetchHoldingsFromBackend(null, 7000);
+          const merged = mergeHoldingsSources([], backendHoldings);
+          const enriched = await enrichHoldingsWithLivePrices(merged);
+          const holdingNews = await fetchHoldingsNews(enriched, 4);
+          const phase = getTwMarketPhase();
+          const card = createHoldingsOnlyFlexCard({
+            date: phase.clock.dateStr,
+            timeLabel: phase.clock.formattedTime.slice(0, 5),
+            holdings: enriched,
+            holdingNews,
+          });
+          await replyLineMessage(replyToken, [card]);
+          continue;
+        }
+
         // B. 查詢股票代碼 (例: 2330, 0050, 2454, NVDA, AAPL)
         if (/^[0-9A-Z]{2,6}$/.test(userText)) {
           const sym = userText;
@@ -301,7 +326,7 @@ export async function POST(req: NextRequest) {
         await replyLineMessage(replyToken, [
           {
             type: "text",
-            text: `【OmniTick 奧米全時智投】\n\n您可直接在此聊天室輸入：\n1. 股票或 ETF 代碼（輸入「2330」或「0050」秒查即時行情與籌碼）\n2. 輸入「/bind 您的6位驗證碼」完成網頁戰情室綁定\n\n查看完整即時雷達戰情室：\nhttps://stock-green-ten.vercel.app/alerts`,
+            text: `【OmniTick 奧米全時智投】\n\n您可直接在此聊天室輸入：\n1. 輸入「庫存」或「持股」：立即查看您的庫存損益與相關財經快訊\n2. 股票或 ETF 代碼（輸入「2330」或「0050」秒查即時行情與籌碼）\n3. 輸入「/bind 您的6位驗證碼」完成網頁戰情室綁定\n\n查看完整即時雷達戰情室：\nhttps://stock-green-ten.vercel.app/alerts`,
           },
         ]);
       }

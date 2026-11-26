@@ -792,18 +792,249 @@ export function createHotAndHoldingsDailyFlex(data: HotAndHoldingsDailyData) {
   };
 
   const top1 = data.hotTop10[0];
-  const altPrefix = top1
-    ? `當日熱門10檔領頭: ${top1.symbol} ${top1.name} $${top1.price} (${
-        top1.changePct >= 0 ? "+" : ""
-      }${top1.changePct}%)`
-    : "今日台股熱門 TOP 10";
+  const altPrefix =
+    data.holdings.length > 0
+      ? `庫存 ${data.holdings.length} 檔即時消息 (${data.holdings
+          .slice(0, 2)
+          .map((h) => `${h.symbol} ${h.changePct >= 0 ? "+" : ""}${h.changePct}%`)
+          .join("、")})`
+      : top1
+      ? `當日熱門10檔領頭: ${top1.symbol} ${top1.name} $${top1.price} (${
+          top1.changePct >= 0 ? "+" : ""
+        }${top1.changePct}%)`
+      : "今日台股熱門 TOP 10";
+
+  // 若有偵測到庫存持股，將「庫存持股即時消息」置於輪播第一張，讓使用者點開 LINE 第一眼就看到庫存動態
+  const bubbles = data.holdings.length > 0 ? [holdingBubble, hotBubble] : [hotBubble, holdingBubble];
 
   return {
     type: "flex",
-    altText: `【OmniTick】${altPrefix} ｜ 庫存 ${data.holdings.length} 檔消息快報`.slice(0, 390),
+    altText: `【OmniTick】${altPrefix} ｜ 熱門10檔與庫存快報`.slice(0, 390),
     contents: {
       type: "carousel",
-      contents: [hotBubble, holdingBubble],
+      contents: bubbles,
+    },
+  };
+}
+
+/**
+ * 6. 專屬「庫存持股即時消息」單張 Flex Card（供 LINE 聊天室輸入「庫存」即時查詢）
+ */
+export function createHoldingsOnlyFlexCard(data: {
+  date: string;
+  timeLabel: string;
+  holdings: HoldingLineItem[];
+  holdingNews: HeadlineLineItem[];
+}) {
+  const safeText = (v: unknown, fallback = "-") => {
+    const s = String(v ?? "").trim();
+    return s || fallback;
+  };
+
+  const rows =
+    data.holdings.length > 0
+      ? data.holdings.slice(0, 10).map((h) => {
+          const isUp = h.changePct > 0;
+          const isDown = h.changePct < 0;
+          const pctColor = isUp ? "#dc2626" : isDown ? "#059669" : "#475569";
+          const sign = isUp ? "+" : "";
+          const pnlText =
+            typeof h.pnlPct === "number" && Number.isFinite(h.pnlPct)
+              ? `損益 ${h.pnlPct >= 0 ? "+" : ""}${h.pnlPct.toFixed(1)}%`
+              : `${h.shares.toLocaleString()} 股`;
+
+          return {
+            type: "box",
+            layout: "horizontal",
+            spacing: "sm",
+            alignItems: "center",
+            paddingTop: "5px",
+            paddingBottom: "5px",
+            contents: [
+              {
+                type: "text",
+                text: `${safeText(h.symbol)} ${safeText(h.name)}`.slice(0, 14),
+                size: "xs",
+                weight: "bold",
+                color: "#0f172a",
+                flex: 5,
+              },
+              {
+                type: "text",
+                text: h.price > 0 ? `$${Number(h.price).toFixed(h.price >= 100 ? 1 : 2)}` : "—",
+                size: "xs",
+                color: "#0f172a",
+                align: "end",
+                flex: 2,
+              },
+              {
+                type: "text",
+                text: `${sign}${Number(h.changePct || 0).toFixed(2)}%`,
+                size: "xs",
+                weight: "bold",
+                color: pctColor,
+                align: "end",
+                flex: 2,
+              },
+              {
+                type: "text",
+                text: pnlText,
+                size: "xxs",
+                color: "#64748b",
+                align: "end",
+                flex: 3,
+              },
+            ],
+            action: {
+              type: "uri",
+              label: h.symbol,
+              uri: `https://stock-green-ten.vercel.app/stock/${encodeURIComponent(h.symbol)}`,
+            },
+          };
+        })
+      : [
+          {
+            type: "text",
+            text: "目前尚未在「投資組合 / 模擬交易」建立任何庫存持股。前往網頁新增交易紀錄後，即可即時追蹤損益並於 LINE 接收庫存快訊！",
+            size: "xs",
+            color: "#64748b",
+            wrap: true,
+          },
+        ];
+
+  const newsItems =
+    data.holdingNews.length > 0
+      ? data.holdingNews.slice(0, 4).map((n) => ({
+          type: "box",
+          layout: "vertical",
+          margin: "sm",
+          contents: [
+            {
+              type: "text",
+              text: `• ${safeText(n.title).slice(0, 48)}`,
+              size: "xs",
+              color: "#1e293b",
+              wrap: true,
+              maxLines: 2,
+            },
+            {
+              type: "text",
+              text: safeText(n.source, "財經快訊"),
+              size: "xxs",
+              color: "#64748b",
+              margin: "xs",
+            },
+          ],
+          action: {
+            type: "uri",
+            label: "閱讀",
+            uri:
+              n.link && /^https?:\/\//i.test(n.link) && n.link.length <= 900
+                ? n.link
+                : "https://stock-green-ten.vercel.app/news",
+          },
+        }))
+      : [
+          {
+            type: "text",
+            text: "暫無最新重大相關新聞",
+            size: "xs",
+            color: "#64748b",
+            margin: "sm",
+          },
+        ];
+
+  return {
+    type: "flex",
+    altText: `【OmniTick】庫存持股即時消息（共 ${data.holdings.length} 檔）`.slice(0, 390),
+    contents: {
+      type: "bubble",
+      size: "mega",
+      header: {
+        type: "box",
+        layout: "vertical",
+        backgroundColor: "#0f172a",
+        paddingAll: "14px",
+        contents: [
+          {
+            type: "box",
+            layout: "horizontal",
+            justifyContent: "space-between",
+            contents: [
+              {
+                type: "text",
+                text: "庫存持股即時消息",
+                color: "#38bdf8",
+                weight: "bold",
+                size: "sm",
+              },
+              {
+                type: "text",
+                text: `${data.holdings.length} 檔持股`,
+                color: "#f8fafc",
+                weight: "bold",
+                size: "xs",
+                align: "end",
+              },
+            ],
+          },
+          {
+            type: "text",
+            text: `${safeText(data.date)} ${safeText(data.timeLabel)} · 即時報價、損益與相關新聞`,
+            color: "#94a3b8",
+            size: "xxs",
+            margin: "xs",
+          },
+        ],
+      },
+      body: {
+        type: "box",
+        layout: "vertical",
+        paddingAll: "12px",
+        contents: [
+          ...rows,
+          ...(data.holdings.length > 0
+            ? [
+                {
+                  type: "box",
+                  layout: "vertical",
+                  margin: "md",
+                  paddingAll: "10px",
+                  backgroundColor: "#f8fafc",
+                  cornerRadius: "8px",
+                  contents: [
+                    {
+                      type: "text",
+                      text: "📰 庫存相關重要新聞",
+                      size: "xs",
+                      weight: "bold",
+                      color: "#0f172a",
+                    },
+                    ...newsItems,
+                  ],
+                },
+              ]
+            : []),
+        ],
+      },
+      footer: {
+        type: "box",
+        layout: "vertical",
+        paddingAll: "10px",
+        contents: [
+          {
+            type: "button",
+            style: "primary",
+            color: "#059669",
+            height: "sm",
+            action: {
+              type: "uri",
+              label: "管理我的投資組合與庫存",
+              uri: "https://stock-green-ten.vercel.app/portfolio",
+            },
+          },
+        ],
+      },
     },
   };
 }
