@@ -1441,7 +1441,9 @@ export default function EtfCapitalFlowTracker({
       baselineDate: baseDate,
       comparisonLabel,
       updateDate: isMatchedLive
-        ? `投信官方持股申報 (${snapDate ? snapDate.slice(5).replace("-", "/") : "最新"})`
+        ? snapDate && baseDate && snapDate !== baseDate
+          ? `投信官方申報 (${baseDate.slice(5).replace("-", "/")} → ${snapDate.slice(5).replace("-", "/")})`
+          : `投信官方持股申報 (${snapDate ? snapDate.slice(5).replace("-", "/") : "最新"})`
         : "成分股官方權重與籌碼連動",
       holdings: holdingsList,
     };
@@ -2544,7 +2546,7 @@ export default function EtfCapitalFlowTracker({
                             )}
                             {isReduce && (
                               <span className="px-1 py-0.2 text-[9px] font-bold rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shrink-0">
-                                減碼
+                                {h.shares_held === 0 ? "清倉" : "減碼"}
                               </span>
                             )}
                             {!isNew && !isAdd && !isReduce && (
@@ -2560,7 +2562,7 @@ export default function EtfCapitalFlowTracker({
                           {h.price && h.price > 0 ? (
                             <div>
                               <div className="text-primary font-bold tabular-nums">
-                                NT$${h.price.toFixed(2)}
+                                NT${h.price.toFixed(2)}
                               </div>
                               <div
                                 className={`text-[11px] tabular-nums ${
