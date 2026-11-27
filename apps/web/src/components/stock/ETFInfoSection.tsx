@@ -172,7 +172,7 @@ export default function ETFInfoSection({ symbol }: { symbol: string }) {
   const [data, setData] = useState<ETFReport>(() => buildInitialETFReport(symbol));
   const [syncing, setSyncing] = useState(true);
   const [holdingFilter, setHoldingFilter] = useState<"ALL" | "NEW" | "BUY" | "SELL">("ALL");
-  const [sortByWeightAsc, setSortByWeightAsc] = useState<boolean>(false);
+  const [sortMode, setSortMode] = useState<"ACTIVE_FIRST" | "WEIGHT_DESC" | "WEIGHT_ASC">("ACTIVE_FIRST");
   const [holdingSearch, setHoldingSearch] = useState("");
   const [etfNav, setEtfNav] = useState<any | null>(null);
   const [liveQuotes, setLiveQuotes] = useState<
@@ -469,15 +469,25 @@ export default function ETFInfoSection({ symbol }: { symbol: string }) {
     });
 
     return list.sort((a, b) => {
-      if (sortByWeightAsc) {
+      if (sortMode === "WEIGHT_ASC") {
         return a.weight - b.weight;
       }
-      // 預設排序：新增 (NEW) 置頂，其餘依權重由大到小排序（完美契合券商 App 與截圖排版）
-      if (a.status === "NEW" && b.status !== "NEW") return -1;
-      if (b.status === "NEW" && a.status !== "NEW") return 1;
+      if (sortMode === "WEIGHT_DESC") {
+        return b.weight - a.weight;
+      }
+      // 預設排序 (ACTIVE_FIRST)：有增減異動 (新增 / 加碼 / 減碼 / 清倉) 全部置頂，其餘維持股依權重由大到小排序
+      const aActive = a.status !== "HOLD";
+      const bActive = b.status !== "HOLD";
+      if (aActive && !bActive) return -1;
+      if (!aActive && bActive) return 1;
+      if (aActive && bActive) {
+        if (a.status === "NEW" && b.status !== "NEW") return -1;
+        if (b.status === "NEW" && a.status !== "NEW") return 1;
+        return Math.abs(b.shares_change) - Math.abs(a.shares_change) || b.weight - a.weight;
+      }
       return b.weight - a.weight;
     });
-  }, [enrichedHoldings, holdingFilter, holdingSearch, sortByWeightAsc]);
+  }, [enrichedHoldings, holdingFilter, holdingSearch, sortMode]);
 
   // 針對本檔 ETF 專屬生成的「法人研究部：今日 ETF 資金動向核心解讀與籌碼透視」
   const etfSpecificResearch = useMemo(() => {
@@ -812,7 +822,18 @@ export default function ETFInfoSection({ symbol }: { symbol: string }) {
               <span>現價 / 漲跌</span>
             </div>
             <div className="col-span-4 md:col-span-3 lg:col-span-2 text-right">
-              <span className="text-primary font-bold">今日增減 (張數)</span>
+              <button
+                onClick={() => setSortMode("ACTIVE_FIRST")}
+                className="inline-flex items-center gap-1 cursor-pointer group text-right hover:text-primary transition-colors ml-auto"
+                title="點擊將有增減異動之個股置頂"
+              >
+                <span className={sortMode === "ACTIVE_FIRST" ? "text-primary font-bold" : ""}>
+                  今日增減 (張數)
+                </span>
+                {sortMode === "ACTIVE_FIRST" && (
+                  <span className="font-bold text-accent" title="已置頂有異動標的">↓</span>
+                )}
+              </button>
             </div>
             <div className="col-span-2 text-right hidden sm:block">
               <span>持股總量 (張)</span>
@@ -822,12 +843,18 @@ export default function ETFInfoSection({ symbol }: { symbol: string }) {
             </div>
             <div className="col-span-3 md:col-span-3 lg:col-span-2 text-right">
               <button
-                onClick={() => setSortByWeightAsc((prev) => !prev)}
+                onClick={() =>
+                  setSortMode((prev) => (prev === "WEIGHT_DESC" ? "WEIGHT_ASC" : "WEIGHT_DESC"))
+                }
                 className="inline-flex items-center gap-1 cursor-pointer group text-right hover:text-primary transition-colors ml-auto"
                 title="點擊依權重排序"
               >
-                <span>權重</span>
-                <span className="font-bold text-accent">{sortByWeightAsc ? "↑" : "↓"}</span>
+                <span className={sortMode !== "ACTIVE_FIRST" ? "text-primary font-bold" : ""}>
+                  權重
+                </span>
+                <span className="font-bold text-accent">
+                  {sortMode === "WEIGHT_ASC" ? "↑" : sortMode === "WEIGHT_DESC" ? "↓" : "↕"}
+                </span>
                 <span className="text-[10px] text-muted font-normal">(變動)</span>
               </button>
             </div>
