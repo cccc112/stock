@@ -167,13 +167,14 @@ const calculateAutoTrendChannel = (candleData: any[]) => {
     minBodyBotOffset - priceRange * 0.005
   );
 
+  // 保留完整浮點精度（不可 .toFixed(2) 四捨五入，否則分時或低價股斜率會被量化成階梯鋸齒狀）
   const upperData = win.map((bar, k) => ({
     time: bar.time,
-    value: Number((upIntercept + upSlope * k).toFixed(2)),
+    value: upIntercept + upSlope * k,
   }));
   const lowerData = win.map((bar, k) => ({
     time: bar.time,
-    value: Number((loIntercept + loSlope * k).toFixed(2)),
+    value: loIntercept + loSlope * k,
   }));
 
   return { upperData, lowerData };
