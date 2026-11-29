@@ -264,6 +264,14 @@ function getTaipeiDateStr(): string {
   }).format(new Date());
 }
 
+function normalizeHoldingSymbol(raw: unknown): string {
+  return String(raw || "")
+    .trim()
+    .toUpperCase()
+    .replace(/[.\s]+(TW|TWO|US|HK|JP|JT|KS|KQ|SS|SZ|SH|LN|L|DE|GR|FP|SW|AU|CN|TT|EQUITY)$/i, "")
+    .trim();
+}
+
 function isExcludedHoldingSymbol(sym: string): boolean {
   const upper = sym.trim().toUpperCase();
   if (!upper) return true;
@@ -425,7 +433,7 @@ async function fetchMoneyDjHoldingsSnapshot(code: string): Promise<MoneyDjQuickS
       // 嚴格排除期貨/衍生性商品 (.TF 後綴或期貨代碼)
       if (/\.TF$/i.test(rawCode)) continue;
       const hName = symMatch[1].trim();
-      const hSym = rawCode.replace(/\.(TW|TWO|US|HK|JP|KS|SS|SZ|L|DE)$/i, "").trim();
+      const hSym = normalizeHoldingSymbol(rawCode);
       if (isExcludedHoldingSymbol(hSym)) continue;
 
       const symUpper = hSym.toUpperCase();
@@ -471,10 +479,10 @@ async function fetchEtfInfoTw(code: string): Promise<MoneyDjDetail | null> {
 
     const aumBillion = market.aum > 0 ? Number((market.aum / 1e8).toFixed(2)) : 0;
     const rawList = (j.holdings.holdings || []).filter((h: any) => {
-      const sym = String(h.code || "").trim();
+      const sym = normalizeHoldingSymbol(h.code);
       const assetType = String(h.assetType || "").toLowerCase();
-      // 嚴格排除非股票類別（現金、保證金、期貨、選擇權、應收應付款）
-      if (assetType && assetType !== "stock") return false;
+      // 嚴格排除非股債標的（現金、保證金、期貨、選擇權、附買回、應收應付款），保留股票 (stock) 與債券 (bond)
+      if (assetType && assetType !== "stock" && assetType !== "bond") return false;
       if (isExcludedHoldingSymbol(sym)) return false;
       const w = Number(h.weight);
       const s = Number(h.shares);
@@ -486,7 +494,13 @@ async function fetchEtfInfoTw(code: string): Promise<MoneyDjDetail | null> {
       mdjSnap?.date && /^\d{4}-\d{2}-\d{2}$/.test(rawSnapshotDate)
         ? Math.round((Date.parse(mdjSnap.date) - Date.parse(rawSnapshotDate)) / 86400000)
         : 0;
-    const useMoneyDjAsToday = Boolean(
+    const hasOfficialDiff = Boolean(
+      latestDiff &&
+        latestDiff.fromDate &&
+        latestDiff.toDate &&
+        latestDiff.toDate === rawSnapshotDate
+    );
+    const canTryMoneyDjAsToday = Boolean(
       mdjSnap &&
         mdjSnap.holdings.length > 0 &&
         mdjDaysAhead >= 1 &&
@@ -497,18 +511,15 @@ async function fetchEtfInfoTw(code: string): Promise<MoneyDjDetail | null> {
     let snapshotDate = rawSnapshotDate;
     let baselineDate = rawSnapshotDate;
     let holdings: EtfHoldingLive[] = [];
+    let usedMoneyDjPath = false;
 
-    if (useMoneyDjAsToday && mdjSnap) {
+    if (canTryMoneyDjAsToday && mdjSnap) {
       // ★ 路徑 1：MoneyDJ 已取得今日 (T) 官方持股，etfinfo.tw 剛好為昨日 (T-1) 完整持股 ★
-      // 直接精算 T − (T-1) 真實每日張數增減，完全消除主動式 ETF 晚間延遲 1 天問題！
-      snapshotDate = mdjSnap.date;
-      baselineDate = rawSnapshotDate;
-
       const prevMap = new Map<string, { symbol: string; name: string; shares: number; weight: number }>();
       for (const h of rawList) {
-        const sym = String(h.code || "").trim();
-        const symUpper = sym.toUpperCase();
-        prevMap.set(symUpper, {
+        const sym = normalizeHoldingSymbol(h.code);
+        if (!sym) continue;
+        prevMap.set(sym, {
           symbol: sym,
           name: TW_FULL_NAME_MAP[sym] || h.name || sym,
           shares: Number(h.shares) || 0,
@@ -517,12 +528,13 @@ async function fetchEtfInfoTw(code: string): Promise<MoneyDjDetail | null> {
       }
 
       const seenToday = new Set<string>();
-      holdings = mdjSnap.holdings.map((cur) => {
-        const symUpper = cur.symbol.toUpperCase();
-        seenToday.add(symUpper);
+      let matchedPrevCount = 0;
+      const mdjHoldings: EtfHoldingLive[] = mdjSnap.holdings.map((cur) => {
+        const sym = normalizeHoldingSymbol(cur.symbol);
+        seenToday.add(sym);
 
         const sharesLots = cur.shares > 0 ? Math.max(1, Math.round(cur.shares / 1000)) : 0;
-        const prev = prevMap.get(symUpper);
+        const prev = prevMap.get(sym);
         let status: "NEW" | "ADD" | "REDUCE" | "HOLD" = "HOLD";
         let sharesDiff = 0;
         let weightDiff = 0;
@@ -532,6 +544,7 @@ async function fetchEtfInfoTw(code: string): Promise<MoneyDjDetail | null> {
           sharesDiff = sharesLots;
           weightDiff = cur.weight;
         } else {
+          matchedPrevCount += 1;
           const rawDeltaShares = cur.shares - prev.shares;
           sharesDiff = sharesDeltaToLots(rawDeltaShares);
           weightDiff = Number((cur.weight - prev.weight).toFixed(2));
@@ -541,7 +554,7 @@ async function fetchEtfInfoTw(code: string): Promise<MoneyDjDetail | null> {
         }
 
         return {
-          symbol: cur.symbol,
+          symbol: sym,
           name: cur.name,
           weight: cur.weight,
           weight_change: weightDiff,
@@ -554,11 +567,11 @@ async function fetchEtfInfoTw(code: string): Promise<MoneyDjDetail | null> {
       });
 
       // 補充昨日持有但今日已完全清倉剔除的個股
-      for (const [symUpper, prev] of prevMap.entries()) {
-        if (seenToday.has(symUpper) || prev.shares <= 0) continue;
+      for (const [sym, prev] of prevMap.entries()) {
+        if (seenToday.has(sym) || prev.shares <= 0) continue;
         const removedLots = sharesDeltaToLots(prev.shares);
         if (removedLots <= 0) continue;
-        holdings.push({
+        mdjHoldings.push({
           symbol: prev.symbol,
           name: prev.name,
           weight: 0,
@@ -570,14 +583,22 @@ async function fetchEtfInfoTw(code: string): Promise<MoneyDjDetail | null> {
           market_value_billion: 0,
         });
       }
-    } else {
-      // ★ 路徑 2：etfinfo.tw 已同步至最新交易日，嚴格驗證 latestDiff.toDate === rawSnapshotDate ★
-      const hasOfficialDiff = Boolean(
-        latestDiff &&
-          latestDiff.fromDate &&
-          latestDiff.toDate &&
-          latestDiff.toDate === rawSnapshotDate
-      );
+
+      const mdjChangedCount = mdjHoldings.filter((h) => h.status !== "HOLD").length;
+      // 防呆 1：若兩邊代碼完全對不上 (matchedPrevCount === 0，如債券 CUSIP 差異)，絕不硬算成全部 NEW+清倉
+      // 防呆 2：若 MoneyDJ 只是把昨日相同持股改標今日日期 (mdjChangedCount === 0)，而 etfinfo 有真實前日異動，優先保留 etfinfo 真實異動
+      const isStaleRedatedMdj =
+        mdjChangedCount === 0 && hasOfficialDiff && (latestDiff?.changes?.length || 0) > 0;
+      if (matchedPrevCount > 0 && !isStaleRedatedMdj) {
+        snapshotDate = mdjSnap.date;
+        baselineDate = rawSnapshotDate;
+        holdings = mdjHoldings;
+        usedMoneyDjPath = true;
+      }
+    }
+
+    if (!usedMoneyDjPath) {
+      // ★ 路徑 2：採用 etfinfo.tw 持股 + 官方 latest-diff（統一正規化美股/台股代碼如 NVDA.US === NVDA US === NVDA）★
       snapshotDate = rawSnapshotDate;
       const baselineCtx = hasOfficialDiff ? {} : getBaselineComparisonContext(code, snapshotDate);
       baselineDate = hasOfficialDiff
@@ -589,16 +610,15 @@ async function fetchEtfInfoTw(code: string): Promise<MoneyDjDetail | null> {
       const diffMap = new Map<string, EtfInfoDiffItem>();
       if (hasOfficialDiff) {
         for (const ch of latestDiff!.changes) {
-          const key = String(ch?.code || "").trim().toUpperCase();
+          const key = normalizeHoldingSymbol(ch?.code);
           if (key) diffMap.set(key, ch);
         }
       }
 
       const seenSymbols = new Set<string>();
       holdings = rawList.map((h: any) => {
-        const sym = String(h.code || "").trim();
-        const symUpper = sym.toUpperCase();
-        seenSymbols.add(symUpper);
+        const sym = normalizeHoldingSymbol(h.code);
+        seenSymbols.add(sym);
 
         const fullName = TW_FULL_NAME_MAP[sym] || h.name || sym;
         const weight = Number(Number(h.weight).toFixed(2));
@@ -607,7 +627,7 @@ async function fetchEtfInfoTw(code: string): Promise<MoneyDjDetail | null> {
 
         let delta: HoldingPcfDelta;
         if (hasOfficialDiff) {
-          const diff = diffMap.get(symUpper);
+          const diff = diffMap.get(sym);
           if (diff) {
             const rawDeltaShares =
               diff.sharesDelta != null
@@ -664,9 +684,8 @@ async function fetchEtfInfoTw(code: string): Promise<MoneyDjDetail | null> {
       if (hasOfficialDiff) {
         for (const diff of latestDiff!.changes) {
           if (diff.type !== "removed") continue;
-          const sym = String(diff.code || "").trim();
-          const symUpper = sym.toUpperCase();
-          if (!sym || seenSymbols.has(symUpper) || isExcludedHoldingSymbol(sym)) continue;
+          const sym = normalizeHoldingSymbol(diff.code);
+          if (!sym || seenSymbols.has(sym) || isExcludedHoldingSymbol(sym)) continue;
           const removedShares = Math.abs(Number(diff.sharesDelta ?? diff.oldShares ?? 0));
           const removedLots = sharesDeltaToLots(removedShares);
           if (removedLots <= 0) continue;
@@ -828,7 +847,10 @@ async function fetchMoneyDjDetail(code: string): Promise<MoneyDjDetail | null> {
     }
 
     // Holdings from Basic0007B (fallback to Basic0007)
-    const snapshotDate = getTaipeiDateStr();
+    const mdjDateMatch = (h7b || h7).match(/資料日期[^0-9]*(\d{4})[\/\-](\d{2})[\/\-](\d{2})/);
+    const snapshotDate = mdjDateMatch
+      ? `${mdjDateMatch[1]}-${mdjDateMatch[2]}-${mdjDateMatch[3]}`
+      : getTaipeiDateStr();
     const baselineCtx = getBaselineComparisonContext(code, snapshotDate);
     const baselineDate = baselineCtx.date && baselineCtx.date !== snapshotDate ? baselineCtx.date : snapshotDate;
 
