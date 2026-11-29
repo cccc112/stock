@@ -48,7 +48,7 @@ interface ResonanceEtfMeta {
   baseline_date: string;
 }
 
-type ResonanceFilter = "ALL" | "HIGH_DIV" | "MARKET_CAP" | "ACTIVE" | "MOVERS";
+type ResonanceFilter = "ALL" | "HIGH_DIV" | "MARKET_CAP" | "ACTIVE";
 
 export function EtfResonanceBoard({ compact = false }: { compact?: boolean }) {
   const [loading, setLoading] = useState(true);
@@ -115,9 +115,6 @@ export function EtfResonanceBoard({ compact = false }: { compact?: boolean }) {
       if (filter === "HIGH_DIV" && !item.groups.includes("高股息")) return false;
       if (filter === "MARKET_CAP" && !item.groups.includes("市值型")) return false;
       if (filter === "ACTIVE" && !item.groups.includes("主動式")) return false;
-      if (filter === "MOVERS" && item.add_count === 0 && item.reduce_count === 0 && item.new_count === 0) {
-        return false;
-      }
       if (q) {
         return (
           item.symbol.toLowerCase().includes(q) ||
@@ -136,12 +133,12 @@ export function EtfResonanceBoard({ compact = false }: { compact?: boolean }) {
 
   const kpiStats = useMemo(() => {
     const strongOverlap = holdings.filter((h) => h.etf_count >= 3).length;
-    const netAddStocks = holdings.filter((h) => h.add_count + h.new_count > h.reduce_count).length;
+    const totalStocks = holdings.length;
     const totalHeldVal = holdings.reduce((acc, h) => acc + (h.total_value_billion || 0), 0);
     return {
       etfCount: etfs.length || 10,
       strongOverlap,
-      netAddStocks,
+      totalStocks,
       totalHeldVal: Math.round(totalHeldVal),
     };
   }, [holdings, etfs]);
@@ -202,9 +199,9 @@ export function EtfResonanceBoard({ compact = false }: { compact?: boolean }) {
           </div>
         </div>
         <div className="px-4 py-2.5">
-          <div className="text-[11px] text-muted">同步淨增持標的</div>
-          <div className="text-base font-bold font-mono text-red-400 tabular-nums mt-0.5">
-            {kpiStats.netAddStocks} <span className="text-xs font-normal text-muted">檔</span>
+          <div className="text-[11px] text-muted">涵蓋重疊個股總數</div>
+          <div className="text-base font-bold font-mono text-sky-400 tabular-nums mt-0.5">
+            {kpiStats.totalStocks} <span className="text-xs font-normal text-muted">檔</span>
           </div>
         </div>
         <div className="px-4 py-2.5">
@@ -223,7 +220,6 @@ export function EtfResonanceBoard({ compact = false }: { compact?: boolean }) {
             { id: "HIGH_DIV" as const, label: "高股息重疊" },
             { id: "MARKET_CAP" as const, label: "市值型重疊" },
             { id: "ACTIVE" as const, label: "主動式 ETF" },
-            { id: "MOVERS" as const, label: "近期增減異動" },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -283,14 +279,12 @@ export function EtfResonanceBoard({ compact = false }: { compact?: boolean }) {
                 <th className="py-2.5 px-3 text-center whitespace-nowrap">共振檔數</th>
                 <th className="py-2.5 px-3 min-w-[260px]">持有 ETF 與權重明細</th>
                 <th className="py-2.5 px-3 text-right whitespace-nowrap">合計持股(張/億)</th>
-                <th className="py-2.5 px-3 text-right whitespace-nowrap">增減動態</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border)] text-xs">
               {displayed.map((row, idx) => {
                 const isUp = row.change_pct > 0;
                 const isDown = row.change_pct < 0;
-                const netDiff = row.net_shares_change;
                 return (
                   <tr
                     key={row.symbol}
@@ -350,25 +344,17 @@ export function EtfResonanceBoard({ compact = false }: { compact?: boolean }) {
                     </td>
                     <td className="py-2.5 px-3">
                       <div className="flex flex-wrap gap-1">
-                        {row.held_by.slice(0, 6).map((h) => {
-                          const badgeTone =
-                            h.status === "ADD" || h.status === "NEW"
-                              ? "border-red-500/35 text-red-300 bg-red-500/10"
-                              : h.status === "REDUCE"
-                              ? "border-emerald-500/35 text-emerald-300 bg-emerald-500/10"
-                              : "border-[var(--border)] text-secondary bg-[var(--bg-primary)]";
-                          return (
-                            <Link
-                              key={`${row.symbol}-${h.etf_code}`}
-                              href={`/stock/${encodeURIComponent(h.etf_code)}`}
-                              title={`${h.etf_name} 權重 ${h.weight.toFixed(2)}% / 持有 ${h.shares_lots.toLocaleString()}張`}
-                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-mono hover:border-[var(--border-hover)] transition-colors ${badgeTone}`}
-                            >
-                              <span className="font-semibold">{h.etf_code}</span>
-                              <span className="text-muted">{h.weight.toFixed(1)}%</span>
-                            </Link>
-                          );
-                        })}
+                        {row.held_by.slice(0, 6).map((h) => (
+                          <Link
+                            key={`${row.symbol}-${h.etf_code}`}
+                            href={`/stock/${encodeURIComponent(h.etf_code)}`}
+                            title={`${h.etf_name} 權重 ${h.weight.toFixed(2)}% / 持有 ${h.shares_lots.toLocaleString()}張`}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border)] text-secondary bg-[var(--bg-primary)] text-[10px] font-mono hover:border-[var(--border-hover)] transition-colors"
+                          >
+                            <span className="font-semibold">{h.etf_code}</span>
+                            <span className="text-muted">{h.weight.toFixed(1)}%</span>
+                          </Link>
+                        ))}
                         {row.held_by.length > 6 && (
                           <span className="px-1.5 py-0.5 text-[10px] font-mono text-muted">
                             +{row.held_by.length - 6}
@@ -385,25 +371,6 @@ export function EtfResonanceBoard({ compact = false }: { compact?: boolean }) {
                           ? `${row.total_shares_lots.toLocaleString()}張`
                           : `均權 ${row.avg_weight.toFixed(1)}%`}
                       </div>
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
-                      {netDiff !== 0 ? (
-                        <div className={netDiff > 0 ? "text-red-400 font-semibold" : "text-emerald-400 font-semibold"}>
-                          {netDiff > 0 ? `+${netDiff.toLocaleString()}張` : `${netDiff.toLocaleString()}張`}
-                        </div>
-                      ) : (
-                        <div className="text-muted">持平</div>
-                      )}
-                      {(row.add_count > 0 || row.reduce_count > 0 || row.new_count > 0) && (
-                        <div className="text-[10px] text-muted">
-                          {row.add_count + row.new_count > 0 && (
-                            <span className="text-red-400 mr-1">+{row.add_count + row.new_count}買</span>
-                          )}
-                          {row.reduce_count > 0 && (
-                            <span className="text-emerald-400">-{row.reduce_count}賣</span>
-                          )}
-                        </div>
-                      )}
                     </td>
                   </tr>
                 );

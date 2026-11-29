@@ -757,11 +757,7 @@ export default function EtfCapitalFlowTracker({
   // 成分股持股變動狀態
   const [selectedHoldingEtf, setSelectedHoldingEtf] = useState<string>(initialEtf);
   const [customEtfInput, setCustomEtfInput] = useState<string>("");
-  const [holdingActionFilter, setHoldingActionFilter] = useState<"ALL" | "NEW" | "BUY" | "SELL">("ALL");
-  const [sortByWeightAsc, setSortByWeightAsc] = useState<boolean>(false);
-  const [holdingsSortMode, setHoldingsSortMode] = useState<
-    "ACTIVE_FIRST" | "WEIGHT_DESC" | "BUY_FIRST" | "SELL_FIRST" | "WEIGHT_ASC"
-  >("ACTIVE_FIRST");
+  const [holdingsSortMode, setHoldingsSortMode] = useState<"WEIGHT_DESC" | "WEIGHT_ASC">("WEIGHT_DESC");
   const [realTrustRanks, setRealTrustRanks] = useState<any[]>([]);
   const [holdingSearch, setHoldingSearch] = useState("");
 
@@ -1339,8 +1335,7 @@ export default function EtfCapitalFlowTracker({
       }
       const w = Number(h.weight);
       const hasShares = Number(h.shares_lots) > 0 || Number(h.shares) > 0;
-      const isCleared = h.status === "REDUCE" && Number(h.shares_change) < 0;
-      return (Number.isFinite(w) && w > 0) || hasShares || isCleared;
+      return (Number.isFinite(w) && w > 0) || hasShares;
     });
 
     const holdingsList: EtfHoldingDelta[] = rawHoldings.map((h: any, idx: number) => {
@@ -1441,9 +1436,7 @@ export default function EtfCapitalFlowTracker({
       baselineDate: baseDate,
       comparisonLabel,
       updateDate: isMatchedLive
-        ? snapDate && baseDate && snapDate !== baseDate
-          ? `投信官方申報 (${baseDate.slice(5).replace("-", "/")} → ${snapDate.slice(5).replace("-", "/")})`
-          : `投信官方持股申報 (${snapDate ? snapDate.slice(5).replace("-", "/") : "最新"})`
+        ? `投信官方持股申報 (${snapDate ? snapDate.slice(5).replace("-", "/") : "最新"})`
         : "成分股官方權重與籌碼連動",
       holdings: holdingsList,
     };
@@ -1451,9 +1444,6 @@ export default function EtfCapitalFlowTracker({
 
   const filteredHoldings = useMemo(() => {
     const list = currentPortfolio.holdings.filter((h) => {
-      if (holdingActionFilter === "NEW" && h.status !== "NEW") return false;
-      if (holdingActionFilter === "BUY" && h.status !== "ADD" && h.status !== "NEW") return false;
-      if (holdingActionFilter === "SELL" && h.status !== "REDUCE") return false;
       if (holdingSearch.trim()) {
         const q = holdingSearch.trim().toLowerCase();
         return h.symbol.toLowerCase().includes(q) || h.name.toLowerCase().includes(q);
@@ -1461,46 +1451,10 @@ export default function EtfCapitalFlowTracker({
       return true;
     });
 
-    return list.sort((a, b) => {
-      switch (holdingsSortMode) {
-        case "ACTIVE_FIRST": {
-          // 加減碼異動優先：有異動 (NEW, ADD, REDUCE) 置頂，無異動 (HOLD) 排在後面
-          const aActive = a.status !== "HOLD";
-          const bActive = b.status !== "HOLD";
-          if (aActive && !bActive) return -1;
-          if (!aActive && bActive) return 1;
-          if (aActive && bActive) {
-            // 兩者皆有異動：NEW 第一優先，接著依變動張數絕對值由大到小排序
-            if (a.status === "NEW" && b.status !== "NEW") return -1;
-            if (b.status === "NEW" && a.status !== "NEW") return 1;
-            return Math.abs(b.shares_change) - Math.abs(a.shares_change) || b.weight - a.weight;
-          }
-          // 無異動 (HOLD)：依持股權重由大到小排序
-          return b.weight - a.weight;
-        }
-        case "WEIGHT_DESC":
-          return b.weight - a.weight;
-        case "WEIGHT_ASC":
-          return a.weight - b.weight;
-        case "BUY_FIRST": {
-          // 加碼最多置頂 (若同為加碼則依加買張數由多到少)
-          if (a.shares_change !== b.shares_change) {
-            return b.shares_change - a.shares_change;
-          }
-          return b.weight - a.weight;
-        }
-        case "SELL_FIRST": {
-          // 減碼最多置頂 (調節賣超最多排在最前)
-          if (a.shares_change !== b.shares_change) {
-            return a.shares_change - b.shares_change;
-          }
-          return b.weight - a.weight;
-        }
-        default:
-          return b.weight - a.weight;
-      }
-    });
-  }, [currentPortfolio, holdingActionFilter, holdingSearch, holdingsSortMode]);
+    return list.sort((a, b) =>
+      holdingsSortMode === "WEIGHT_ASC" ? a.weight - b.weight : b.weight - a.weight
+    );
+  }, [currentPortfolio, holdingSearch, holdingsSortMode]);
 
   const dynamicResearch = useMemo(() => {
     const periodLabel = period === "1d" ? "今日" : period === "5d" ? "近5日" : period === "20d" ? "近月" : "今年以來";
@@ -2311,7 +2265,7 @@ export default function EtfCapitalFlowTracker({
               <div className="flex items-center gap-2 flex-wrap">
                 <PieChart size={18} className="text-accent" />
                 <span>
-                  {currentPortfolio.etfName} ({selectedHoldingEtf}) 每日成分股資產變動明細
+                  {currentPortfolio.etfName} ({selectedHoldingEtf}) 成分股持股明細
                 </span>
                 <span className="text-xs text-muted font-normal font-mono">
                   {currentPortfolio.updateDate}
@@ -2389,65 +2343,20 @@ export default function EtfCapitalFlowTracker({
               </div>
             }
           >
-            {/* 買賣方向切換與排序模式 */}
-            <div className="space-y-3 mb-4 pb-3 border-b border-[var(--border)]">
+            {/* 排序自由切換器 */}
+            <div className="flex items-center justify-between gap-2 flex-wrap mb-4 pb-3 border-b border-[var(--border)] text-xs">
+              <span className="text-muted font-mono">
+                共 <strong className="text-primary">{currentPortfolio.holdings.length}</strong> 檔成分股
+              </span>
               <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-xs text-muted mr-1">成分股異動篩選:</span>
-                <button
-                  onClick={() => setHoldingActionFilter("ALL")}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-all ${
-                    holdingActionFilter === "ALL"
-                      ? "bg-accent text-white shadow-sm"
-                      : "bg-[var(--bg-tertiary)] text-secondary hover:text-primary"
-                  }`}
-                >
-                  全部 ({currentPortfolio.holdings.length})
-                </button>
-                <button
-                  onClick={() => setHoldingActionFilter("NEW")}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-all ${
-                    holdingActionFilter === "NEW"
-                      ? "bg-blue-600 text-white shadow-sm"
-                      : "bg-[var(--bg-tertiary)] text-blue-500 hover:bg-blue-500/10"
-                  }`}
-                >
-                  新增 ({currentPortfolio.holdings.filter((h) => h.status === "NEW").length})
-                </button>
-                <button
-                  onClick={() => setHoldingActionFilter("BUY")}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-all ${
-                    holdingActionFilter === "BUY"
-                      ? "bg-red-500 text-white shadow-sm"
-                      : "bg-[var(--bg-tertiary)] text-red-400 hover:bg-red-500/10"
-                  }`}
-                >
-                  加碼 ({currentPortfolio.holdings.filter((h) => h.status === "ADD").length})
-                </button>
-                <button
-                  onClick={() => setHoldingActionFilter("SELL")}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-all ${
-                    holdingActionFilter === "SELL"
-                      ? "bg-emerald-500 text-white shadow-sm"
-                      : "bg-[var(--bg-tertiary)] text-emerald-400 hover:bg-emerald-500/10"
-                  }`}
-                >
-                  減碼 ({currentPortfolio.holdings.filter((h) => h.status === "REDUCE").length})
-                </button>
-              </div>
-
-              {/* 排序自由切換器 (預設加減碼異動置頂，亦可照比例或增減排序) */}
-              <div className="flex items-center gap-1.5 flex-wrap text-xs pt-1">
                 <span className="text-muted mr-1 text-[11px]">排序方式:</span>
                 {[
-                  { key: "ACTIVE_FIRST", label: "⚡ 異動優先 (加減碼置頂)" },
-                  { key: "WEIGHT_DESC", label: "持股比例 (大→小)" },
-                  { key: "BUY_FIRST", label: "加碼最多置頂" },
-                  { key: "SELL_FIRST", label: "減碼最多置頂" },
-                  { key: "WEIGHT_ASC", label: "持股比例 (小→大)" },
+                  { key: "WEIGHT_DESC" as const, label: "持股比例 (大→小)" },
+                  { key: "WEIGHT_ASC" as const, label: "持股比例 (小→大)" },
                 ].map((s) => (
                   <button
                     key={s.key}
-                    onClick={() => setHoldingsSortMode(s.key as any)}
+                    onClick={() => setHoldingsSortMode(s.key)}
                     className={`text-xs px-2.5 py-1 rounded-lg border transition-all cursor-pointer ${
                       holdingsSortMode === s.key
                         ? "bg-accent text-white border-accent font-bold shadow-sm"
@@ -2460,48 +2369,31 @@ export default function EtfCapitalFlowTracker({
               </div>
             </div>
 
-            {/* 金融機構級深色終端成分股網格 (標的 | 現價/漲跌 | 今日增減張數 | 持股總量 | 持股市值 | 權重/變動) */}
+            {/* 金融機構級深色終端成分股網格 (標的 | 現價/漲跌 | 持股總量 | 持股市值 | 權重) */}
             <div className="rounded-lg border border-[var(--border)] overflow-hidden bg-[var(--bg-secondary)] font-mono">
               <div className="grid grid-cols-12 px-3 sm:px-4 py-2.5 bg-[var(--bg-tertiary)]/75 border-b border-[var(--border)] text-[11px] text-secondary font-medium">
-                <div className="col-span-5 md:col-span-4 lg:col-span-3 flex items-center">
+                <div className="col-span-5 md:col-span-4 flex items-center">
                   <span>標的 (名稱 / 代號)</span>
                 </div>
                 <div className="col-span-2 hidden md:block text-right">
                   <span>現價 / 漲跌</span>
                 </div>
-                <div className="col-span-4 md:col-span-3 lg:col-span-2 text-right">
-                  <button
-                    onClick={() => {
-                      if (holdingsSortMode === "BUY_FIRST") setHoldingsSortMode("SELL_FIRST");
-                      else setHoldingsSortMode("BUY_FIRST");
-                    }}
-                    className="inline-flex items-center gap-1 cursor-pointer group text-right hover:text-primary transition-colors ml-auto"
-                    title="點擊切換加碼最多或減碼最多"
-                  >
-                    <span className="text-primary font-bold">今日增減 (張數)</span>
-                    <span className="text-accent text-[10px]">
-                      {holdingsSortMode === "BUY_FIRST" ? "↑加碼" : holdingsSortMode === "SELL_FIRST" ? "↓減碼" : "⇅"}
-                    </span>
-                  </button>
-                </div>
-                <div className="col-span-2 text-right hidden sm:block">
+                <div className="col-span-4 sm:col-span-3 md:col-span-2 text-right">
                   <span>持股總量 (張)</span>
                 </div>
-                <div className="col-span-1 text-right hidden lg:block">
+                <div className="col-span-2 hidden sm:block text-right">
                   <span>持股市值</span>
                 </div>
-                <div className="col-span-3 md:col-span-3 lg:col-span-2 text-right">
+                <div className="col-span-3 sm:col-span-2 text-right">
                   <button
-                    onClick={() => {
-                      if (holdingsSortMode === "WEIGHT_DESC") setHoldingsSortMode("WEIGHT_ASC");
-                      else setHoldingsSortMode("WEIGHT_DESC");
-                    }}
+                    onClick={() =>
+                      setHoldingsSortMode((prev) => (prev === "WEIGHT_DESC" ? "WEIGHT_ASC" : "WEIGHT_DESC"))
+                    }
                     className="inline-flex items-center gap-1 cursor-pointer group text-right hover:text-primary transition-colors ml-auto"
                     title="點擊依權重高低排序"
                   >
-                    <span>權重</span>
+                    <span className="text-primary font-bold">權重</span>
                     <span className="font-bold text-accent">{holdingsSortMode === "WEIGHT_ASC" ? "↑" : "↓"}</span>
-                    <span className="text-[10px] text-muted font-normal">(變動)</span>
                   </button>
                 </div>
               </div>
@@ -2512,133 +2404,73 @@ export default function EtfCapitalFlowTracker({
                     沒有符合篩選條件的成分股記錄
                   </div>
                 ) : (
-                  filteredHoldings.map((h, idx) => {
-                    const isNew = h.status === "NEW";
-                    const isAdd = h.status === "ADD";
-                    const isReduce = h.status === "REDUCE";
-
-                    return (
-                      <div
-                        key={`${h.symbol}-${idx}`}
-                        className="grid grid-cols-12 px-3 sm:px-4 py-2.5 items-center hover:bg-[var(--bg-tertiary)]/40 transition-colors"
-                      >
-                        {/* 欄 1: 標的名稱 + 代號 + 狀態標籤 */}
-                        <div className="col-span-5 md:col-span-4 lg:col-span-3 pr-2 min-w-0 font-sans">
-                          <div className="text-primary font-semibold text-xs tracking-tight truncate" title={h.name}>
-                            {h.name}
-                          </div>
-                          <div className="mt-0.5 flex items-center gap-1.5 flex-nowrap font-mono">
-                            <Link
-                              href={`/stock/${encodeURIComponent(h.symbol)}`}
-                              className="text-[11px] text-muted hover:text-accent hover:underline shrink-0"
-                            >
-                              {h.symbol}
-                            </Link>
-                            {isNew && (
-                              <span className="px-1 py-0.2 text-[9px] font-bold rounded bg-blue-500/15 text-blue-400 border border-blue-500/30 shrink-0">
-                                新增
-                              </span>
-                            )}
-                            {isAdd && (
-                              <span className="px-1 py-0.2 text-[9px] font-bold rounded bg-red-500/15 text-red-400 border border-red-500/30 shrink-0">
-                                加碼
-                              </span>
-                            )}
-                            {isReduce && (
-                              <span className="px-1 py-0.2 text-[9px] font-bold rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shrink-0">
-                                {h.shares_held === 0 ? "清倉" : "減碼"}
-                              </span>
-                            )}
-                            {!isNew && !isAdd && !isReduce && (
-                              <span className="px-1 py-0.2 text-[9px] text-muted/50 rounded shrink-0">
-                                維持
-                              </span>
-                            )}
-                          </div>
+                  filteredHoldings.map((h, idx) => (
+                    <div
+                      key={`${h.symbol}-${idx}`}
+                      className="grid grid-cols-12 px-3 sm:px-4 py-2.5 items-center hover:bg-[var(--bg-tertiary)]/40 transition-colors"
+                    >
+                      {/* 欄 1: 標的名稱 + 代號 */}
+                      <div className="col-span-5 md:col-span-4 pr-2 min-w-0 font-sans">
+                        <div className="text-primary font-semibold text-xs tracking-tight truncate" title={h.name}>
+                          {h.name}
                         </div>
-
-                        {/* 欄 2: 現價 / 漲跌 (桌機) */}
-                        <div className="col-span-2 hidden md:block text-right pr-2">
-                          {h.price && h.price > 0 ? (
-                            <div>
-                              <div className="text-primary font-bold tabular-nums">
-                                NT${h.price.toFixed(2)}
-                              </div>
-                              <div
-                                className={`text-[11px] tabular-nums ${
-                                  (h.change_pct || 0) > 0
-                                    ? "text-red-400"
-                                    : (h.change_pct || 0) < 0
-                                    ? "text-emerald-400"
-                                    : "text-muted"
-                                }`}
-                              >
-                                {(h.change_pct || 0) > 0 ? "+" : ""}
-                                {(h.change_pct || 0).toFixed(2)}%
-                              </div>
-                            </div>
-                          ) : (
-                            <span className="text-muted text-[11px]">—</span>
-                          )}
-                        </div>
-
-                        {/* 欄 3: 今日增減 (張數) — 核心數值，紅綠分明 */}
-                        <div className="col-span-4 md:col-span-3 lg:col-span-2 text-right pr-2">
-                          {isAdd && h.shares_change > 0 ? (
-                            <div className="font-bold text-red-500 dark:text-red-400 tabular-nums text-xs sm:text-sm">
-                              +{h.shares_change.toLocaleString()} 張
-                            </div>
-                          ) : isReduce && h.shares_change < 0 ? (
-                            <div className="font-bold text-emerald-500 dark:text-emerald-400 tabular-nums text-xs sm:text-sm">
-                              {h.shares_change.toLocaleString()} 張
-                            </div>
-                          ) : isNew ? (
-                            <div className="font-bold text-blue-500 dark:text-blue-400 tabular-nums text-xs sm:text-sm">
-                              +{h.shares_held.toLocaleString()} 張
-                            </div>
-                          ) : (
-                            <div className="text-muted/60 text-xs tabular-nums">—</div>
-                          )}
-                          {/* 手機版補齊總持股張數 */}
-                          <div className="text-[10px] text-muted sm:hidden mt-0.5 tabular-nums">
-                            持 {h.shares_held.toLocaleString()}張
-                          </div>
-                        </div>
-
-                        {/* 欄 4: 持股總量 (張數) */}
-                        <div className="col-span-2 text-right pr-2 hidden sm:block">
-                          <div className="font-medium text-primary tabular-nums">
-                            {h.shares_held.toLocaleString()} 張
-                          </div>
-                        </div>
-
-                        {/* 欄 5: 持股市值 */}
-                        <div className="col-span-1 text-right pr-2 hidden lg:block">
-                          <div className="text-secondary tabular-nums">
-                            {h.marketValueText}
-                          </div>
-                        </div>
-
-                        {/* 欄 6: 權重 (%) 與變動 */}
-                        <div className="col-span-3 md:col-span-3 lg:col-span-2 text-right">
-                          <div className="font-bold text-primary tabular-nums text-xs">
-                            {h.weight.toFixed(2)}%
-                          </div>
-                          <div className="text-[11px] tabular-nums font-medium mt-0.5">
-                            {isNew ? (
-                              <span className="text-blue-400">新進榜</span>
-                            ) : h.weight_change > 0 ? (
-                              <span className="text-red-400 font-semibold">{h.weightChangeText}</span>
-                            ) : h.weight_change < 0 ? (
-                              <span className="text-emerald-400 font-semibold">{h.weightChangeText}</span>
-                            ) : (
-                              <span className="text-muted/60">0.00%</span>
-                            )}
-                          </div>
+                        <div className="mt-0.5 flex items-center gap-1.5 flex-nowrap font-mono">
+                          <Link
+                            href={`/stock/${encodeURIComponent(h.symbol)}`}
+                            className="text-[11px] text-muted hover:text-accent hover:underline shrink-0"
+                          >
+                            {h.symbol}
+                          </Link>
                         </div>
                       </div>
-                    );
-                  })
+
+                      {/* 欄 2: 現價 / 漲跌 (桌機) */}
+                      <div className="col-span-2 hidden md:block text-right pr-2">
+                        {h.price && h.price > 0 ? (
+                          <div>
+                            <div className="text-primary font-bold tabular-nums">
+                              NT${h.price.toFixed(2)}
+                            </div>
+                            <div
+                              className={`text-[11px] tabular-nums ${
+                                (h.change_pct || 0) > 0
+                                  ? "text-red-400"
+                                  : (h.change_pct || 0) < 0
+                                  ? "text-emerald-400"
+                                  : "text-muted"
+                              }`}
+                            >
+                              {(h.change_pct || 0) > 0 ? "+" : ""}
+                              {(h.change_pct || 0).toFixed(2)}%
+                            </div>
+                          </div>
+                        ) : (
+                          <span className="text-muted text-[11px]">—</span>
+                        )}
+                      </div>
+
+                      {/* 欄 3: 持股總量 (張數) */}
+                      <div className="col-span-4 sm:col-span-3 md:col-span-2 text-right pr-2">
+                        <div className="font-medium text-primary tabular-nums">
+                          {h.shares_held > 0 ? `${h.shares_held.toLocaleString()} 張` : "—"}
+                        </div>
+                      </div>
+
+                      {/* 欄 4: 持股市值 */}
+                      <div className="col-span-2 hidden sm:block text-right pr-2">
+                        <div className="text-secondary tabular-nums">
+                          {h.marketValueText}
+                        </div>
+                      </div>
+
+                      {/* 欄 5: 權重 (%) */}
+                      <div className="col-span-3 sm:col-span-2 text-right">
+                        <div className="font-bold text-primary tabular-nums text-xs">
+                          {h.weight.toFixed(2)}%
+                        </div>
+                      </div>
+                    </div>
+                  ))
                 )}
               </div>
             </div>
