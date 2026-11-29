@@ -317,7 +317,11 @@ function CandlestickChartInner({
         horzLines: { color: gridColor },
       },
       crosshair: { mode: 1 },
-      rightPriceScale: { borderColor },
+      rightPriceScale: {
+        borderColor,
+        // K 線主圖區間：上方留 6%、下方留出 30%（簡圖 24%）給成交量，確保 K 線與成交量絕對不重疊
+        scaleMargins: { top: 0.06, bottom: isSimple ? 0.24 : 0.30 },
+      },
       leftPriceScale: {
         visible: !isSimple,
         borderColor,
@@ -427,7 +431,8 @@ function CandlestickChartInner({
     volumeSeriesRef.current = volumeSeries;
 
     volumeSeries.priceScale().applyOptions({
-      scaleMargins: { top: isSimple ? 0.8 : 0.68, bottom: 0 },
+      // 成交量固定於底部 26%（簡圖 20%），與上方 K 線主圖 (bottom: 0.30 / 0.24) 保持 4% 緩衝間距
+      scaleMargins: { top: isSimple ? 0.80 : 0.74, bottom: 0 },
     });
 
     if (!isSimple) {
@@ -764,7 +769,11 @@ function CandlestickChartInner({
         chartRef.current.applyOptions({
           layout: { textColor },
           grid: { vertLines: { color: gridColor }, horzLines: { color: gridColor } },
-          rightPriceScale: { borderColor },
+          rightPriceScale: {
+        borderColor,
+        // K 線主圖區間：上方留 6%、下方留出 30%（簡圖 24%）給成交量，確保 K 線與成交量絕對不重疊
+        scaleMargins: { top: 0.06, bottom: isSimple ? 0.24 : 0.30 },
+      },
           leftPriceScale: { borderColor },
           timeScale: { borderColor },
         });
