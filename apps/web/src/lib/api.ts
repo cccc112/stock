@@ -293,4 +293,59 @@ export const apiInstitutions = {
   getUs13F: () => axios.get('/api/institutions', { params: { type: '13f' }, timeout: 6000 }),
 };
 
+export const apiBilling = {
+  getStatus: (userKey: string) =>
+    api.get('/billing/status', { params: { user_key: userKey }, timeout: 15000 }),
+  redeemCode: (code: string, userKey: string) =>
+    api.post('/billing/redeem', { code, user_key: userKey }, { timeout: 15000 }),
+  submitReport: (payload: {
+    user_key: string;
+    plan: 'standard' | 'pro';
+    amount?: number;
+    payment_method: 'bank' | 'jkopay' | 'linepay' | 'portaly';
+    account_last5: string;
+    contact_email?: string;
+    bind_code?: string;
+    note?: string;
+  }) => api.post('/billing/report', payload, { timeout: 15000 }),
+  getMyReports: (userKey: string) =>
+    api.get('/billing/reports/my', { params: { user_key: userKey }, timeout: 15000 }),
+  adminGenerateCodes: (
+    adminKey: string,
+    payload: { plan: 'standard' | 'pro'; duration_days: number; count: number; note?: string }
+  ) =>
+    api.post('/billing/admin/codes/generate', payload, {
+      headers: { 'X-Admin-Key': adminKey },
+      timeout: 20000,
+    }),
+  adminListCodes: (adminKey: string, status?: 'unused' | 'redeemed' | 'revoked') =>
+    api.get('/billing/admin/codes', {
+      params: status ? { status } : {},
+      headers: { 'X-Admin-Key': adminKey },
+      timeout: 15000,
+    }),
+  adminRevokeCode: (adminKey: string, code: string) =>
+    api.post(`/billing/admin/codes/${encodeURIComponent(code)}/revoke`, null, {
+      headers: { 'X-Admin-Key': adminKey },
+      timeout: 15000,
+    }),
+  adminListReports: (adminKey: string, status?: 'pending' | 'approved' | 'rejected') =>
+    api.get('/billing/admin/reports', {
+      params: status ? { status } : {},
+      headers: { 'X-Admin-Key': adminKey },
+      timeout: 15000,
+    }),
+  adminApproveReport: (adminKey: string, reportId: string, durationDays = 30) =>
+    api.post(
+      `/billing/admin/reports/${encodeURIComponent(reportId)}/approve`,
+      { duration_days: durationDays },
+      { headers: { 'X-Admin-Key': adminKey }, timeout: 15000 }
+    ),
+  adminRejectReport: (adminKey: string, reportId: string) =>
+    api.post(`/billing/admin/reports/${encodeURIComponent(reportId)}/reject`, null, {
+      headers: { 'X-Admin-Key': adminKey },
+      timeout: 15000,
+    }),
+};
+
 export default api;

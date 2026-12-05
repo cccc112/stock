@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 _IDENT = re.compile(r"^[a-z_][a-z0-9_]*$")
 # 非 "id" 為主鍵的資料表（用於 upsert 的衝突欄位）
-_PRIMARY_KEYS = {"market_symbols": "symbol"}
+_PRIMARY_KEYS = {"market_symbols": "symbol", "user_memberships": "user_key"}
 
 
 class DatabaseNotConfigured(RuntimeError):

@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 
 from app.services.cache import cache_service
 from app.core.rate_limit import RateLimitMiddleware
-from app.api.v1 import stocks, watchlist, portfolio, quant, alerts, ai, simulator, market, institutions, research
+from app.api.v1 import stocks, watchlist, portfolio, quant, alerts, ai, simulator, market, institutions, research, billing
 
 # Initialize application state
 class ConnectionManager:
@@ -129,6 +129,7 @@ app.include_router(simulator.router, prefix="/api/v1/simulator", tags=["simulato
 app.include_router(market.router, prefix="/api/v1/market", tags=["market"])
 app.include_router(institutions.router, prefix="/api/v1/institutions", tags=["Institutions"])
 app.include_router(research.router, prefix="/api/v1/research", tags=["research"])
+app.include_router(billing.router, prefix="/api/v1/billing", tags=["billing"])
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):

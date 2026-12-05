@@ -76,3 +76,44 @@ ALTER TABLE alerts ADD COLUMN IF NOT EXISTS value TEXT;
 ALTER TABLE alerts ADD COLUMN IF NOT EXISTS message TEXT;
 ALTER TABLE alerts ALTER COLUMN condition TYPE TEXT;
 ALTER TABLE sim_transactions ADD COLUMN IF NOT EXISTS reason TEXT;
+
+-- ================= 個人收款（方案 A Portaly 序號 / 方案 C 轉帳回報）與會員權限 =================
+CREATE TABLE IF NOT EXISTS user_memberships (
+  user_key      VARCHAR(160) PRIMARY KEY,
+  plan          VARCHAR(20) NOT NULL CHECK (plan IN ('standard', 'pro')),
+  status        VARCHAR(20) NOT NULL DEFAULT 'active',
+  expires_at    TIMESTAMPTZ NOT NULL,
+  last_order_id VARCHAR(80),
+  updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS redeem_codes (
+  id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  code          VARCHAR(40) NOT NULL UNIQUE,
+  plan          VARCHAR(20) NOT NULL CHECK (plan IN ('standard', 'pro')),
+  duration_days INTEGER NOT NULL DEFAULT 30 CHECK (duration_days > 0),
+  status        VARCHAR(20) NOT NULL DEFAULT 'unused' CHECK (status IN ('unused', 'redeemed', 'revoked')),
+  note          TEXT,
+  redeemed_by   VARCHAR(160),
+  redeemed_at   TIMESTAMPTZ,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_redeem_codes_status ON redeem_codes(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS manual_payment_reports (
+  id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_key       VARCHAR(160) NOT NULL,
+  plan           VARCHAR(20) NOT NULL CHECK (plan IN ('standard', 'pro')),
+  amount         INTEGER NOT NULL CHECK (amount > 0),
+  payment_method VARCHAR(30) NOT NULL DEFAULT 'bank',
+  account_last5  VARCHAR(30) NOT NULL,
+  contact_email  VARCHAR(160),
+  bind_code      VARCHAR(40),
+  note           TEXT,
+  status         VARCHAR(20) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+  issued_code    VARCHAR(40),
+  reviewed_at    TIMESTAMPTZ,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_manual_reports_status ON manual_payment_reports(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_manual_reports_user ON manual_payment_reports(user_key, created_at DESC);

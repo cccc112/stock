@@ -79,10 +79,68 @@ function getActiveCardGatewayStatus() {
   };
 }
 
+function getManualPaymentConfig() {
+  const bankCode = (
+    process.env.MANUAL_BANK_CODE ||
+    process.env.NEXT_PUBLIC_MANUAL_BANK_CODE ||
+    ""
+  ).trim();
+  const bankName = (
+    process.env.MANUAL_BANK_NAME ||
+    process.env.NEXT_PUBLIC_MANUAL_BANK_NAME ||
+    ""
+  ).trim();
+  const bankAccount = (
+    process.env.MANUAL_BANK_ACCOUNT ||
+    process.env.NEXT_PUBLIC_MANUAL_BANK_ACCOUNT ||
+    ""
+  ).trim();
+  const accountName = (
+    process.env.MANUAL_ACCOUNT_NAME ||
+    process.env.NEXT_PUBLIC_MANUAL_ACCOUNT_NAME ||
+    ""
+  ).trim();
+  const jkopayUrl = (
+    process.env.MANUAL_JKOPAY_URL ||
+    process.env.NEXT_PUBLIC_MANUAL_JKOPAY_URL ||
+    ""
+  ).trim();
+  const linepayUrl = (
+    process.env.MANUAL_LINEPAY_URL ||
+    process.env.NEXT_PUBLIC_MANUAL_LINEPAY_URL ||
+    ""
+  ).trim();
+  const qrImageUrl = (
+    process.env.MANUAL_QR_IMAGE_URL ||
+    process.env.NEXT_PUBLIC_MANUAL_QR_IMAGE_URL ||
+    ""
+  ).trim();
+
+  return {
+    configured: Boolean(bankAccount || jkopayUrl || linepayUrl || qrImageUrl),
+    bankCode,
+    bankName,
+    bankAccount,
+    accountName,
+    jkopayUrl,
+    linepayUrl,
+    qrImageUrl,
+  };
+}
+
 export async function GET() {
+  const stdLink = resolveHostedCheckoutUrl("standard") || null;
+  const proLink = resolveHostedCheckoutUrl("pro") || null;
+  const manualPayment = getManualPaymentConfig();
+
   return NextResponse.json({
     success: true,
     ...getActiveCardGatewayStatus(),
+    portalyLinks: {
+      standard: stdLink,
+      pro: proLink,
+    },
+    manualPayment,
   });
 }
 

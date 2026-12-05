@@ -19,9 +19,12 @@ import {
   Radio,
   ShieldCheck,
   X,
+  KeyRound,
+  Landmark,
 } from "lucide-react";
 import { getCurrentUserNamespace } from "@/hooks/useAuth";
 import { refreshSyncedHoldingsFromApi } from "@/lib/holdingsSync";
+import { apiBilling, apiErrorMessage } from "@/lib/api";
 
 interface LineBindingCardProps {
   compact?: boolean;
@@ -47,33 +50,103 @@ interface VipStatus {
   plan: "standard" | "pro";
   orderId: string;
   activatedAt: string;
+  expiresAt?: string;
+  daysLeft?: number;
 }
 
 interface CardGatewayStatus {
   provider: string;
   mode: "production" | "sandbox";
   label: string;
+  portalyLinks?: { standard?: string | null; pro?: string | null };
+  manualPayment?: {
+    configured: boolean;
+    bankCode: string;
+    bankName: string;
+    bankAccount: string;
+    accountName: string;
+    jkopayUrl: string;
+    linepayUrl: string;
+    qrImageUrl: string;
+  };
+}
+
+interface MyPaymentReport {
+  id: string;
+  plan: "standard" | "pro";
+  amount: number;
+  payment_method: string;
+  account_last5: string;
+  status: "pending" | "approved" | "rejected";
+  issued_code?: string | null;
+  created_at: string;
 }
 
 export default function LineBindingCard({ compact = false }: LineBindingCardProps) {
   const [bindCode, setBindCode] = useState("");
+  const [userKey, setUserKey] = useState("");
   const [copied, setCopied] = useState(false);
+  const [copiedBank, setCopiedBank] = useState(false);
   const [trialDaysLeft] = useState(14);
   const [subscribingPlan, setSubscribingPlan] = useState<"standard" | "pro" | null>(null);
   const [botInfo, setBotInfo] = useState<BotInfo | null>(null);
 
-  // 線上刷卡收銀台狀態
+  // 收銀台與序號 / 轉帳回報狀態
   const [checkoutPlan, setCheckoutPlan] = useState<"standard" | "pro" | null>(null);
+  const [checkoutTab, setCheckoutTab] = useState<"portaly" | "transfer" | "redeem">("portaly");
   const [cardError, setCardError] = useState("");
   const [gatewayStatus, setGatewayStatus] = useState<CardGatewayStatus | null>(null);
   const [vipStatus, setVipStatus] = useState<VipStatus | null>(null);
   const [paymentSuccessNotice, setPaymentSuccessNotice] = useState("");
+
+  // 序號兌換表單
+  const [redeemInput, setRedeemInput] = useState("");
+  const [redeeming, setRedeeming] = useState(false);
+  const [redeemFeedback, setRedeemFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+
+  // 轉帳回報表單
+  const [transferMethod, setTransferMethod] = useState<"bank" | "jkopay" | "linepay">("bank");
+  const [accountLast5, setAccountLast5] = useState("");
+  const [contactEmail, setContactEmail] = useState("");
+  const [transferNote, setTransferNote] = useState("");
+  const [submittingReport, setSubmittingReport] = useState(false);
+  const [reportFeedback, setReportFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [myReports, setMyReports] = useState<MyPaymentReport[]>([]);
 
   // LINE 主動通報狀態
   const [autoPushEnabled, setAutoPushEnabled] = useState(true);
   const [isTriggeringNotify, setIsTriggeringNotify] = useState(false);
   const [lastPushLog, setLastPushLog] = useState<AutoPushLog | null>(null);
   const [notifyFeedback, setNotifyFeedback] = useState<string>("");
+
+  const syncServerMembership = useCallback(async (key: string) => {
+    if (!key) return;
+    try {
+      const [statusRes, reportsRes] = await Promise.allSettled([
+        apiBilling.getStatus(key),
+        apiBilling.getMyReports(key),
+      ]);
+      if (statusRes.status === "fulfilled" && statusRes.value?.data?.active) {
+        const m = statusRes.value.data;
+        const verifiedVip: VipStatus = {
+          plan: m.plan === "standard" ? "standard" : "pro",
+          orderId: m.last_order_id || "VERIFIED",
+          activatedAt: new Date().toISOString(),
+          expiresAt: m.expires_at,
+          daysLeft: m.days_left,
+        };
+        setVipStatus(verifiedVip);
+        try {
+          localStorage.setItem("omnitick_vip_status", JSON.stringify(verifiedVip));
+        } catch {}
+      }
+      if (reportsRes.status === "fulfilled" && Array.isArray(reportsRes.value?.data?.items)) {
+        setMyReports(reportsRes.value.data.items);
+      }
+    } catch {
+      // ignore background billing check error
+    }
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -87,6 +160,9 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
         localStorage.setItem(storageKey, code);
       }
       setBindCode(code);
+      const effectiveKey = ns && ns !== "default" ? ns : code;
+      setUserKey(effectiveKey);
+      syncServerMembership(effectiveKey);
 
       const enabled = localStorage.getItem("line_auto_push_enabled") !== "false";
       setAutoPushEnabled(enabled);
@@ -113,7 +189,7 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
           setVipStatus(newVip);
           localStorage.setItem("omnitick_vip_status", JSON.stringify(newVip));
           setPaymentSuccessNotice(
-            `🎉 線上刷卡授權完成！已為您啟用「${
+            `🎉 付款完成！已為您啟用「${
               returnedPlan === "pro" ? "Pro 旗艦版" : "標準版"
             }」(#${returnedOrderId})`
           );
@@ -147,6 +223,8 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
             provider: data.provider,
             mode: data.mode === "production" ? "production" : "sandbox",
             label: data.label || "",
+            portalyLinks: data.portalyLinks,
+            manualPayment: data.manualPayment,
           });
         }
       })
@@ -156,7 +234,7 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
       alive = false;
       window.removeEventListener("line_auto_pushed", handleAutoPushed as EventListener);
     };
-  }, []);
+  }, [syncServerMembership]);
 
   const toggleAutoPush = () => {
     const next = !autoPushEnabled;
@@ -215,10 +293,119 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
     }
   };
 
-  // 開啟線上刷卡收銀台彈窗
-  const openCheckoutModal = (plan: "standard" | "pro") => {
+  // 開啟收銀台彈窗（支援指定預設頁籤：Portaly / 轉帳回報 / 序號兌換）
+  const openCheckoutModal = (
+    plan: "standard" | "pro",
+    initialTab?: "portaly" | "transfer" | "redeem"
+  ) => {
     setCheckoutPlan(plan);
     setCardError("");
+    setRedeemFeedback(null);
+    setReportFeedback(null);
+    if (initialTab) {
+      setCheckoutTab(initialTab);
+    } else {
+      const hasPortaly = Boolean(
+        plan === "pro"
+          ? gatewayStatus?.portalyLinks?.pro || process.env.NEXT_PUBLIC_CHECKOUT_PRO_URL
+          : gatewayStatus?.portalyLinks?.standard || process.env.NEXT_PUBLIC_CHECKOUT_STANDARD_URL
+      );
+      setCheckoutTab(hasPortaly ? "portaly" : "transfer");
+    }
+  };
+
+  // 序號兌換開通 VIP（支援 Portaly 自動發放序號 & 轉帳發放序號）
+  const handleRedeemCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanCode = redeemInput.trim().toUpperCase();
+    if (cleanCode.length < 6) {
+      setRedeemFeedback({ ok: false, msg: "請輸入完整的 VIP 兌換序號（例：OT-PRO-XXXX-XXXX）" });
+      return;
+    }
+    const key = userKey || bindCode;
+    if (!key) {
+      setRedeemFeedback({ ok: false, msg: "尚未取得使用者識別碼，請重新整理頁面後再試" });
+      return;
+    }
+    setRedeeming(true);
+    setRedeemFeedback(null);
+    try {
+      const res = await apiBilling.redeemCode(cleanCode, key);
+      const data = res.data;
+      if (data?.success && data?.membership) {
+        const m = data.membership;
+        const newVip: VipStatus = {
+          plan: m.plan === "standard" ? "standard" : "pro",
+          orderId: data.code || cleanCode,
+          activatedAt: new Date().toISOString(),
+          expiresAt: m.expires_at,
+          daysLeft: m.days_left,
+        };
+        setVipStatus(newVip);
+        try {
+          localStorage.setItem("omnitick_vip_status", JSON.stringify(newVip));
+        } catch {}
+        const expText = m.expires_at ? new Date(m.expires_at).toLocaleDateString("zh-TW") : "";
+        setRedeemFeedback({
+          ok: true,
+          msg: `🎉 兌換成功！已開通「${newVip.plan === "pro" ? "Pro 旗艦版" : "標準版"}」${
+            data.duration_days ? ` +${data.duration_days} 天` : ""
+          }${expText ? `（效期至 ${expText}）` : ""}`,
+        });
+        setPaymentSuccessNotice(
+          `🎉 序號兌換成功！已為您開通「${newVip.plan === "pro" ? "Pro 旗艦版" : "標準版"}」${
+            expText ? `，效期至 ${expText}` : ""
+          }`
+        );
+        setRedeemInput("");
+      } else {
+        setRedeemFeedback({ ok: false, msg: "兌換失敗，請確認序號是否正確" });
+      }
+    } catch (err) {
+      setRedeemFeedback({ ok: false, msg: apiErrorMessage(err) });
+    } finally {
+      setRedeeming(false);
+    }
+  };
+
+  // 銀行轉帳 / 街口 / LINE Pay 付款回報
+  const handleSubmitTransferReport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!checkoutPlan) return;
+    if (accountLast5.trim().length < 3) {
+      setReportFeedback({ ok: false, msg: "請填寫轉帳帳號末五碼（或交易序號）" });
+      return;
+    }
+    const key = userKey || bindCode;
+    setSubmittingReport(true);
+    setReportFeedback(null);
+    try {
+      const res = await apiBilling.submitReport({
+        user_key: key,
+        plan: checkoutPlan,
+        amount: checkoutPlan === "pro" ? 299 : 99,
+        payment_method: transferMethod,
+        account_last5: accountLast5.trim(),
+        contact_email: contactEmail.trim() || undefined,
+        bind_code: bindCode || undefined,
+        note: transferNote.trim() || undefined,
+      });
+      if (res.data?.success) {
+        setReportFeedback({
+          ok: true,
+          msg: res.data.message || "已收到您的付款回報！核對入帳後將立即自動開通您的權限。",
+        });
+        setAccountLast5("");
+        setTransferNote("");
+        syncServerMembership(key);
+      } else {
+        setReportFeedback({ ok: false, msg: "送出回報失敗，請稍後再試" });
+      }
+    } catch (err) {
+      setReportFeedback({ ok: false, msg: apiErrorMessage(err) });
+    } finally {
+      setSubmittingReport(false);
+    }
   };
 
   // 線上刷卡 / Apple Pay / Google Pay 訂閱結帳
@@ -520,35 +707,55 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
                     className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm whitespace-nowrap cursor-pointer active:scale-95"
                   >
                     <CreditCard size={13} />
-                    <span>{vipStatus?.plan === "pro" ? "✅ 已開通 Pro 旗艦版" : "線上刷卡訂閱 (NT$ 299)"}</span>
+                    <span>{vipStatus?.plan === "pro" ? "✅ 已開通 Pro 旗艦版" : "線上訂閱 / 轉帳 (NT$ 299)"}</span>
                   </Button>
                 </div>
               </div>
+            </div>
+
+            {/* 快速序號兌換入口（適用 Portaly 購買或轉帳核准取得序號） */}
+            <div className="flex items-center justify-between gap-2 flex-wrap px-3 py-2 rounded-lg bg-[var(--bg-primary)] border border-[var(--border)] text-xs">
+              <div className="text-secondary flex items-center gap-1.5">
+                <KeyRound size={13} className="text-amber-400 shrink-0" />
+                <span>已透過 Portaly 或銀行轉帳取得 VIP 序號？</span>
+                {vipStatus?.expiresAt && (
+                  <span className="font-mono text-[11px] text-emerald-400">
+                    （目前效期至 {new Date(vipStatus.expiresAt).toLocaleDateString("zh-TW")}）
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => openCheckoutModal("pro", "redeem")}
+                className="px-2.5 py-1 rounded-md bg-amber-500/15 hover:bg-amber-500/25 text-amber-400 border border-amber-500/35 font-bold text-[11px] transition-colors cursor-pointer"
+              >
+                輸入序號立即開通
+              </button>
             </div>
           </div>
         )}
       </Card>
 
-      {/* ★ 線上刷卡安全收銀台彈窗 (Online Card Checkout Modal) ★ */}
+      {/* ★ 多元收款與序號兌換收銀台彈窗 (方案 A: Portaly / 方案 C: 銀行轉帳・街口・LINE Pay / 序號兌換) ★ */}
       {checkoutPlan && (
         <div
           className="fixed inset-0 z-[100] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in"
           onClick={() => setCheckoutPlan(null)}
         >
           <div
-            className="w-full max-w-md rounded-2xl bg-[#0B1221] border border-amber-500/40 shadow-2xl overflow-hidden animate-spring-pop"
+            className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl bg-[#0B1221] border border-amber-500/40 shadow-2xl animate-spring-pop"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header */}
-            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800 bg-slate-900/80">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800 bg-slate-900/80 sticky top-0 z-10">
               <div className="flex items-center gap-2">
                 <ShieldCheck size={18} className="text-amber-400" />
                 <div>
                   <h3 className="text-sm font-extrabold text-white">
-                    OmniTick 線上刷卡安全結帳
+                    OmniTick 會員開通與收款中心
                   </h3>
                   <p className="text-[11px] text-slate-400">
-                    方案：{checkoutPlan === "pro" ? "Pro 旗艦版 (NT$ 299 / 月)" : "標準版 (NT$ 99 / 月)"}
+                    選擇方案：{checkoutPlan === "pro" ? "Pro 旗艦版 (NT$ 299 / 月)" : "標準版 (NT$ 99 / 月)"}
                   </p>
                 </div>
               </div>
@@ -561,80 +768,370 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
               </button>
             </div>
 
-            {/* Body - 純線上刷卡 */}
+            {/* 3 分頁切換：Portaly 刷卡 / 銀行轉帳回報 / 序號兌換 */}
+            <div className="grid grid-cols-3 gap-1 p-2 mx-5 mt-4 rounded-xl bg-slate-900 border border-slate-800 text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => setCheckoutTab("portaly")}
+                className={`py-2 px-2 rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1 ${
+                  checkoutTab === "portaly"
+                    ? "bg-amber-500 text-slate-950 shadow-sm"
+                    : "text-slate-400 hover:text-white"
+                }`}
+              >
+                <CreditCard size={13} />
+                <span>Portaly 刷卡</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCheckoutTab("transfer")}
+                className={`py-2 px-2 rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1 ${
+                  checkoutTab === "transfer"
+                    ? "bg-emerald-500 text-slate-950 shadow-sm"
+                    : "text-slate-400 hover:text-white"
+                }`}
+              >
+                <Landmark size={13} />
+                <span>轉帳 / 行動支付</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCheckoutTab("redeem")}
+                className={`py-2 px-2 rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1 ${
+                  checkoutTab === "redeem"
+                    ? "bg-sky-500 text-slate-950 shadow-sm"
+                    : "text-slate-400 hover:text-white"
+                }`}
+              >
+                <KeyRound size={13} />
+                <span>序號兌換</span>
+              </button>
+            </div>
+
+            {/* Body */}
             <div className="p-5 space-y-4">
-              <div className="p-4 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <div className="text-xs font-bold text-white flex items-center gap-1.5">
-                    <CreditCard size={14} className="text-amber-400" />
-                    <span>SSL 256-bit 加密線上刷卡</span>
-                  </div>
-                  <div className="flex items-center gap-1 text-[10px] font-mono text-slate-300 flex-wrap justify-end">
-                    <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700">VISA</span>
-                    <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700">MC</span>
-                    <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700">JCB</span>
-                    <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700">Apple Pay</span>
-                    <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700">G Pay</span>
-                  </div>
-                </div>
+              {/* TAB 1: Portaly 託管刷卡 / Apple Pay / 超商 */}
+              {checkoutTab === "portaly" && (
+                <div className="space-y-4">
+                  <div className="p-4 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                        <CreditCard size={14} className="text-amber-400" />
+                        <span>Portaly 傳送門安全結帳（免卡號留存）</span>
+                      </div>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                        刷卡 / Apple Pay / 超商
+                      </span>
+                    </div>
 
-                <p className="text-[11px] text-slate-400 leading-relaxed">
-                  點擊下方按鈕將導向第三方安全收銀台完成授權（本站為客觀數據工具訂閱，非投資顧問），我們絕不儲存或經手任何卡號。
-                </p>
+                    <ol className="text-[11px] text-slate-300 space-y-1.5 list-decimal pl-4 leading-relaxed">
+                      <li>點擊下方按鈕前往 Portaly 完成付款（NT$ {checkoutPlan === "pro" ? 299 : 99} / 30 天）。</li>
+                      <li>付款成功後，Portaly 會立即顯示並寄出專屬 <strong className="text-amber-300">VIP 開通序號</strong>。</li>
+                      <li>回到此視窗切到「<strong className="text-sky-400">序號兌換</strong>」貼上序號，即可 0 秒開通權限！</li>
+                    </ol>
 
-                {gatewayStatus && (
-                  <div
-                    className={`p-2.5 rounded-lg border text-[11px] leading-relaxed ${
-                      gatewayStatus.mode === "production"
-                        ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
-                        : "bg-amber-500/10 border-amber-500/30 text-amber-300"
-                    }`}
-                  >
-                    <div className="font-bold">目前通道：{gatewayStatus.label}</div>
-                    {gatewayStatus.mode === "sandbox" && (
-                      <div className="mt-1 text-[10px] text-amber-200/80 space-y-1">
-                        <div className="font-mono">
-                          實測卡號 <span className="font-bold">4311-9522-2222-2222</span>（有效年月任意未來日期、安全碼 <span className="font-bold">222</span>）
-                        </div>
-                        <div>
-                          正式上線請填入 <span className="font-bold">CHECKOUT_*_URL</span>（如 Portaly 傳送門）、<span className="font-bold">Lemon Squeezy</span> 或 <span className="font-bold">Polar.sh</span> 環境變數，可免藍新/綠界審核直接收款。
-                        </div>
+                    {!(
+                      checkoutPlan === "pro"
+                        ? gatewayStatus?.portalyLinks?.pro || process.env.NEXT_PUBLIC_CHECKOUT_PRO_URL
+                        : gatewayStatus?.portalyLinks?.standard || process.env.NEXT_PUBLIC_CHECKOUT_STANDARD_URL
+                    ) && (
+                      <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-300 leading-relaxed">
+                        站長尚未填入 Portaly 商品連結（Vercel 環境變數 <code className="font-mono">CHECKOUT_STANDARD_URL</code> / <code className="font-mono">CHECKOUT_PRO_URL</code>）。您可直接切換至「轉帳 / 行動支付」分頁付款！
                       </div>
                     )}
                   </div>
-                )}
 
-                <div className="flex items-center justify-between pt-2 border-t border-slate-800">
-                  <span className="text-xs text-slate-400">本次刷卡金額</span>
-                  <span className="text-base font-extrabold text-amber-400 font-mono">
-                    NT$ {checkoutPlan === "pro" ? 299 : 99} / 月
-                  </span>
-                </div>
-              </div>
+                  {cardError && (
+                    <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-400 font-bold">
+                      {cardError}
+                    </div>
+                  )}
 
-              {cardError && (
-                <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-400 font-bold">
-                  {cardError}
+                  <button
+                    type="button"
+                    onClick={() => handleCardSubscribe(checkoutPlan)}
+                    disabled={subscribingPlan !== null}
+                    className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 transition-all cursor-pointer disabled:opacity-50"
+                  >
+                    {subscribingPlan === checkoutPlan ? (
+                      <Loader2 size={15} className="animate-spin" />
+                    ) : (
+                      <ExternalLink size={14} />
+                    )}
+                    <span>
+                      {subscribingPlan === checkoutPlan
+                        ? "正在開啟結帳頁..."
+                        : `前往 Portaly 付款 (NT$ ${checkoutPlan === "pro" ? 299 : 99})`}
+                    </span>
+                  </button>
                 </div>
               )}
 
-              <button
-                type="button"
-                onClick={() => handleCardSubscribe(checkoutPlan)}
-                disabled={subscribingPlan !== null}
-                className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 transition-all cursor-pointer disabled:opacity-50"
-              >
-                {subscribingPlan === checkoutPlan ? (
-                  <Loader2 size={15} className="animate-spin" />
-                ) : (
-                  <CreditCard size={15} />
-                )}
-                <span>
-                  {subscribingPlan === checkoutPlan
-                    ? "正在導向加密刷卡收銀台..."
-                    : `前往線上刷卡結帳 (NT$ ${checkoutPlan === "pro" ? 299 : 99})`}
-                </span>
-              </button>
+              {/* TAB 2: 銀行轉帳 / 街口 / LINE Pay 個人收款＋末五碼回報 */}
+              {checkoutTab === "transfer" && (
+                <div className="space-y-4">
+                  {/* 收款資訊卡 */}
+                  <div className="p-4 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                        <Landmark size={14} className="text-emerald-400" />
+                        <span>匯款 / 行動支付收款資訊</span>
+                      </span>
+                      <span className="text-sm font-extrabold font-mono text-amber-400">
+                        NT$ {checkoutPlan === "pro" ? 299 : 99}
+                      </span>
+                    </div>
+
+                    {gatewayStatus?.manualPayment?.configured ? (
+                      <div className="space-y-2 text-xs">
+                        {gatewayStatus.manualPayment.bankAccount && (
+                          <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-between gap-2">
+                            <div className="font-mono space-y-0.5">
+                              <div className="text-[11px] text-slate-400">
+                                {gatewayStatus.manualPayment.bankName || "銀行轉帳"}{" "}
+                                {gatewayStatus.manualPayment.bankCode
+                                  ? `(${gatewayStatus.manualPayment.bankCode})`
+                                  : ""}
+                                {gatewayStatus.manualPayment.accountName
+                                  ? ` · 戶名：${gatewayStatus.manualPayment.accountName}`
+                                  : ""}
+                              </div>
+                              <div className="text-sm font-bold text-emerald-400 tracking-wider">
+                                {gatewayStatus.manualPayment.bankAccount}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(gatewayStatus.manualPayment!.bankAccount);
+                                setCopiedBank(true);
+                                setTimeout(() => setCopiedBank(false), 2000);
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                            >
+                              {copiedBank ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+                              <span>{copiedBank ? "已複製" : "複製帳號"}</span>
+                            </button>
+                          </div>
+                        )}
+
+                        {(gatewayStatus.manualPayment.jkopayUrl || gatewayStatus.manualPayment.linepayUrl) && (
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {gatewayStatus.manualPayment.jkopayUrl && (
+                              <a
+                                href={gatewayStatus.manualPayment.jkopayUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/35 text-rose-300 text-xs font-bold hover:bg-rose-500/25"
+                              >
+                                <span>開啟街口支付收款頁</span>
+                                <ExternalLink size={12} />
+                              </a>
+                            )}
+                            {gatewayStatus.manualPayment.linepayUrl && (
+                              <a
+                                href={gatewayStatus.manualPayment.linepayUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#06C755]/15 border border-[#06C755]/40 text-emerald-300 text-xs font-bold hover:bg-[#06C755]/25"
+                              >
+                                <span>開啟 LINE Pay 收款頁</span>
+                                <ExternalLink size={12} />
+                              </a>
+                            )}
+                          </div>
+                        )}
+
+                        {gatewayStatus.manualPayment.qrImageUrl && (
+                          <div className="flex justify-center pt-1">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={gatewayStatus.manualPayment.qrImageUrl}
+                              alt="收款 QR Code"
+                              className="w-40 h-40 rounded-lg border border-slate-700 bg-white p-1.5 object-contain"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-300 leading-relaxed">
+                        站長可於 Vercel 設定 <code className="font-mono">MANUAL_BANK_CODE</code>、<code className="font-mono">MANUAL_BANK_NAME</code>、<code className="font-mono">MANUAL_BANK_ACCOUNT</code>（或 <code className="font-mono">MANUAL_JKOPAY_URL</code> / <code className="font-mono">MANUAL_LINEPAY_URL</code>），此處即自動顯示您的收款帳號與收款碼。
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 付款回報表單 */}
+                  <form onSubmit={handleSubmitTransferReport} className="space-y-3">
+                    <div className="grid grid-cols-3 gap-1.5 text-[11px] font-bold">
+                      {[
+                        { id: "bank" as const, label: "銀行轉帳" },
+                        { id: "jkopay" as const, label: "街口支付" },
+                        { id: "linepay" as const, label: "LINE Pay" },
+                      ].map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => setTransferMethod(m.id)}
+                          className={`py-1.5 rounded-lg border cursor-pointer transition-colors ${
+                            transferMethod === m.id
+                              ? "bg-emerald-500/20 border-emerald-500/50 text-emerald-300"
+                              : "bg-slate-900 border-slate-800 text-slate-400 hover:text-white"
+                          }`}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">
+                          帳號末五碼 / 交易編號 <span className="text-rose-400">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={accountLast5}
+                          onChange={(e) => setAccountLast5(e.target.value)}
+                          placeholder="例：12345"
+                          required
+                          className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">
+                          聯絡信箱（選填）
+                        </label>
+                        <input
+                          type="email"
+                          value={contactEmail}
+                          onChange={(e) => setContactEmail(e.target.value)}
+                          placeholder="name@example.com"
+                          className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">備註（選填）</label>
+                      <input
+                        type="text"
+                        value={transferNote}
+                        onChange={(e) => setTransferNote(e.target.value)}
+                        placeholder="例：剛已轉帳 299，謝謝"
+                        className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+
+                    {reportFeedback && (
+                      <div
+                        className={`p-2.5 rounded-lg border text-xs font-bold ${
+                          reportFeedback.ok
+                            ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                            : "bg-rose-500/10 border-rose-500/30 text-rose-400"
+                        }`}
+                      >
+                        {reportFeedback.msg}
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={submittingReport}
+                      className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50"
+                    >
+                      {submittingReport ? (
+                        <Loader2 size={14} className="animate-spin" />
+                      ) : (
+                        <CheckCircle2 size={14} />
+                      )}
+                      <span>{submittingReport ? "送出中..." : "送出轉帳付款回報"}</span>
+                    </button>
+                  </form>
+
+                  {/* 顯示使用者近期的回報審核進度 */}
+                  {myReports.length > 0 && (
+                    <div className="pt-2 border-t border-slate-800 space-y-1.5">
+                      <div className="text-[11px] font-bold text-slate-400">您的近期回報紀錄</div>
+                      {myReports.slice(0, 3).map((rep) => (
+                        <div
+                          key={rep.id}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] font-mono"
+                        >
+                          <span className="text-slate-300">
+                            {rep.plan === "pro" ? "Pro" : "標準"} NT${rep.amount} · 末碼 {rep.account_last5}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-bold ${
+                              rep.status === "approved"
+                                ? "bg-emerald-500/20 text-emerald-400"
+                                : rep.status === "rejected"
+                                ? "bg-rose-500/20 text-rose-400"
+                                : "bg-amber-500/20 text-amber-300"
+                            }`}
+                          >
+                            {rep.status === "approved"
+                              ? "已核准開通"
+                              : rep.status === "rejected"
+                              ? "未通過"
+                              : "審核中"}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* TAB 3: 序號兌換開通 VIP */}
+              {checkoutTab === "redeem" && (
+                <form onSubmit={handleRedeemCode} className="space-y-4">
+                  <div className="p-4 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2.5">
+                    <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                      <KeyRound size={14} className="text-sky-400" />
+                      <span>輸入 VIP 開通序號（立即生效）</span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      請貼上您於 Portaly 購買或完成轉帳後取得的序號（格式如 <code className="font-mono text-sky-300">OT-PRO-XXXX-XXXX</code>）。每組序號限用一次，若目前仍在效期內將自動累加天數。
+                    </p>
+                    <input
+                      type="text"
+                      value={redeemInput}
+                      onChange={(e) => setRedeemInput(e.target.value.toUpperCase())}
+                      placeholder="OT-PRO-XXXX-XXXX"
+                      required
+                      className="w-full px-3.5 py-2.5 rounded-lg bg-slate-950 border border-slate-700 text-sm font-mono font-bold tracking-wider text-amber-300 placeholder:text-slate-600 focus:outline-none focus:border-sky-500"
+                    />
+                    <div className="text-[10px] font-mono text-slate-500">
+                      開通對象帳號：{userKey || bindCode || "載入中..."}
+                    </div>
+                  </div>
+
+                  {redeemFeedback && (
+                    <div
+                      className={`p-2.5 rounded-lg border text-xs font-bold ${
+                        redeemFeedback.ok
+                          ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                          : "bg-rose-500/10 border-rose-500/30 text-rose-400"
+                      }`}
+                    >
+                      {redeemFeedback.msg}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={redeeming}
+                    className="w-full py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50"
+                  >
+                    {redeeming ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : (
+                      <KeyRound size={14} />
+                    )}
+                    <span>{redeeming ? "驗證序號中..." : "立即兌換並開通 VIP"}</span>
+                  </button>
+                </form>
+              )}
             </div>
           </div>
         </div>
