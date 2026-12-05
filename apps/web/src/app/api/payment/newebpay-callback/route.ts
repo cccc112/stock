@@ -43,7 +43,7 @@ export async function POST(req: NextRequest) {
       const plan = amt >= 200 ? "pro" : "standard";
       const target =
         status === "SUCCESS"
-          ? `${origin}/alerts?subscribed=true&plan=${plan}&orderId=${encodeURIComponent(orderNo)}`
+          ? `${origin}/alerts?payment_return=1&plan=${plan}&orderId=${encodeURIComponent(orderNo)}`
           : `${origin}/alerts?payment_error=${encodeURIComponent(String(decrypted.Message || "付款未完成"))}`;
       return NextResponse.redirect(target, 303);
     }

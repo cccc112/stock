@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveChannelAccessToken } from "@/app/api/line/push/route";
+import { authorizeLineDispatch } from "@/lib/line/security";
 import {
   createHoldingsOnlyFlexCard,
   createHotAndHoldingsDailyFlex,
@@ -210,6 +211,13 @@ async function runAutoNotify(options?: {
 }
 
 export async function GET(req: NextRequest) {
+  const auth = await authorizeLineDispatch(req, { allowGoogleUser: false });
+  if (!auth.ok) {
+    return NextResponse.json(
+      { success: false, error: auth.error },
+      { status: auth.status }
+    );
+  }
   const modeParam = req.nextUrl.searchParams.get("mode");
   const mode = modeParam === "holdings_only" ? "holdings_only" : "hot10_and_holdings";
   return runAutoNotify({
@@ -219,6 +227,13 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await authorizeLineDispatch(req, { allowGoogleUser: true });
+  if (!auth.ok) {
+    return NextResponse.json(
+      { success: false, error: auth.error },
+      { status: auth.status }
+    );
+  }
   const body = await req.json().catch(() => ({}));
   const holdings = Array.isArray(body?.holdings) ? body.holdings : [];
   const mode = body?.mode === "holdings_only" ? "holdings_only" : "hot10_and_holdings";

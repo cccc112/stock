@@ -4,6 +4,7 @@ import Modal from "@/components/ui/Modal";
 import Button from "@/components/ui/Button";
 import { apiPortfolio } from "@/lib/api";
 import { upsertLocalRealHoldingFromTx } from "@/lib/holdingsSync";
+import { requestLoginModal } from "@/hooks/useAuth";
 
 interface TransactionFormProps {
   isOpen: boolean;
@@ -82,7 +83,12 @@ export default function TransactionForm({ isOpen, onClose, defaultSymbol }: Tran
         setSuccess(false);
       }, 1500);
     } catch (err: any) {
-      setError(err?.response?.data?.detail || err?.response?.data?.message || '新增失敗');
+      if (err?.response?.status === 401) {
+        setError('請先登入 Google 帳號以安全儲存您的投資組合');
+        requestLoginModal();
+      } else {
+        setError(err?.response?.data?.detail || err?.response?.data?.message || '新增失敗');
+      }
     } finally {
       setLoading(false);
     }

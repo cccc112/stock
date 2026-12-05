@@ -25,16 +25,14 @@ function getActiveSecret(): string {
 }
 
 /**
- * 校驗 LINE Webhook HMAC-SHA256 簽章 (含時序攻擊 Timing-Safe 防護與容錯)
+ * 校驗 LINE Webhook HMAC-SHA256 簽章 (嚴格 Fail-Closed + 時序攻擊防護)
  */
 function verifyLineSignature(body: string, signature: string): boolean {
   const secret = getActiveSecret();
-  // 若伺服器環境尚未配置 Channel Secret，記錄警示並放行處理，避免完全封死機器人回覆
-  if (!secret) {
-    console.warn("[LINE Webhook Warning] 未設置 LINE_CHANNEL_SECRET，跳過簽章校驗直接放行");
-    return true;
+  if (!secret || !signature) {
+    console.error("[LINE Webhook Security] 缺少 LINE_CHANNEL_SECRET 或簽章標頭，拒絕處理");
+    return false;
   }
-  if (!signature) return false;
 
   try {
     const hash = crypto
@@ -206,17 +204,12 @@ async function replyLineMessage(replyToken: string, messages: any[]) {
 }
 
 /**
- * LINE Developers Webhook URL 驗證 (GET 測試)
+ * LINE Developers Webhook URL 驗證 (GET 健康檢查，不洩漏內部金鑰配置狀態)
  */
 export async function GET() {
-  const creds = findChannelCredentials();
-  const tokenRes = await resolveChannelAccessToken();
   return NextResponse.json({
     status: "ok",
     service: "OmniTick LINE Bot Webhook",
-    webhookUrl: "https://stock-green-ten.vercel.app/api/line/webhook",
-    hasAccessToken: Boolean(tokenRes.token),
-    hasChannelSecret: Boolean(creds.channelSecret || getActiveSecret()),
     timestamp: new Date().toISOString(),
   });
 }
@@ -226,6 +219,13 @@ export async function GET() {
  */
 export async function POST(req: NextRequest) {
   try {
+    if (!getActiveSecret()) {
+      return NextResponse.json(
+        { error: "Webhook secret not configured" },
+        { status: 503 }
+      );
+    }
+
     const rawBody = await req.text();
     // 1. 資安防護：防 Payload 炸彈 (限制單次請求 < 1MB)
     if (rawBody.length > 1024 * 1024) {

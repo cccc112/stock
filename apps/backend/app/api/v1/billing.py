@@ -4,6 +4,7 @@
 """
 from datetime import datetime, timedelta, timezone
 import hmac
+import re
 import secrets
 from typing import Any, Dict, List, Literal, Optional
 import uuid
@@ -11,6 +12,7 @@ import uuid
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from app.core.auth import AuthUser, get_optional_user
 from app.core.config import get_settings
 from app.core.deps import get_db
 
@@ -18,6 +20,7 @@ router = APIRouter()
 
 _CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 _PLAN_PRICE_TWD = {"standard": 99, "pro": 299}
+_GUEST_KEY_RE = re.compile(r"^guest_[0-9a-f]{24,64}$")
 
 
 def _now_utc() -> datetime:
@@ -37,11 +40,41 @@ def _parse_iso_dt(value: Any) -> Optional[datetime]:
         return None
 
 
-def _normalize_user_key(raw: str) -> str:
-    clean = str(raw or "").strip().lower()
-    if not clean or len(clean) > 160:
-        raise HTTPException(status_code=400, detail="缺少有效的使用者識別碼（請先登入或取得綁定碼）")
+def _resolve_user_key(raw_key: Optional[str], user: Optional[AuthUser]) -> str:
+    """
+    嚴格身分解析（防範 IDOR 越權存取）：
+    1. 已登入 Google（經 JWKS 驗簽 Token）：強制使用 google:{sub}，完全忽略前端傳入的 user_key。
+    2. 訪客模式：僅接受高熵隨機識別碼（guest_<24~64 hex>），拒絕任何可猜測的 Email 或 6 位綁定碼。
+    """
+    if user is not None:
+        return f"google:{user.sub}"
+    clean = str(raw_key or "").strip().lower()
+    if not _GUEST_KEY_RE.match(clean):
+        raise HTTPException(
+            status_code=401,
+            detail="請先登入 Google 帳號或使用系統產生的安全裝置識別碼",
+        )
     return clean
+
+
+def _mask_last5(val: Any) -> str:
+    s = str(val or "").strip()
+    if len(s) > 3:
+        return "**" + s[-3:]
+    return "***"
+
+
+def _sanitize_report_for_user(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "id": row.get("id"),
+        "plan": row.get("plan"),
+        "amount": row.get("amount"),
+        "payment_method": row.get("payment_method"),
+        "account_last5": _mask_last5(row.get("account_last5")),
+        "status": row.get("status"),
+        "issued_code": row.get("issued_code"),
+        "created_at": row.get("created_at"),
+    }
 
 
 def _generate_redeem_code(plan: Literal["standard", "pro"], prefix_override: Optional[str] = None) -> str:
@@ -110,11 +143,11 @@ def _extend_membership(
 
 class RedeemRequest(BaseModel):
     code: str = Field(..., min_length=6, max_length=40)
-    user_key: str = Field(..., min_length=2, max_length=160)
+    user_key: Optional[str] = Field(default=None, max_length=160)
 
 
 class ManualReportCreate(BaseModel):
-    user_key: str = Field(..., min_length=2, max_length=160)
+    user_key: Optional[str] = Field(default=None, max_length=160)
     plan: Literal["standard", "pro"] = "pro"
     amount: Optional[int] = None
     payment_method: Literal["bank", "jkopay", "linepay", "portaly"] = "bank"
@@ -139,10 +172,11 @@ class AdminApproveReportRequest(BaseModel):
 
 @router.get("/status")
 async def get_membership_status(
-    user_key: str = Query(..., min_length=2, max_length=160),
+    user_key: Optional[str] = Query(default=None, max_length=160),
+    user: Optional[AuthUser] = Depends(get_optional_user),
     db=Depends(get_db),
 ):
-    clean_key = _normalize_user_key(user_key)
+    clean_key = _resolve_user_key(user_key, user)
     rows = db.table("user_memberships").select("*").eq("user_key", clean_key).execute().data
     if not rows:
         return {
@@ -170,8 +204,12 @@ async def get_membership_status(
 
 
 @router.post("/redeem")
-async def redeem_code(body: RedeemRequest, db=Depends(get_db)):
-    clean_key = _normalize_user_key(body.user_key)
+async def redeem_code(
+    body: RedeemRequest,
+    user: Optional[AuthUser] = Depends(get_optional_user),
+    db=Depends(get_db),
+):
+    clean_key = _resolve_user_key(body.user_key, user)
     clean_code = body.code.strip().upper().replace(" ", "")
     now = _now_utc()
 
@@ -219,8 +257,27 @@ async def redeem_code(body: RedeemRequest, db=Depends(get_db)):
 
 
 @router.post("/report")
-async def submit_manual_payment_report(body: ManualReportCreate, db=Depends(get_db)):
-    clean_key = _normalize_user_key(body.user_key)
+async def submit_manual_payment_report(
+    body: ManualReportCreate,
+    user: Optional[AuthUser] = Depends(get_optional_user),
+    db=Depends(get_db),
+):
+    clean_key = _resolve_user_key(body.user_key, user)
+    pending_rows = (
+        db.table("manual_payment_reports")
+        .select("id")
+        .eq("user_key", clean_key)
+        .eq("status", "pending")
+        .limit(4)
+        .execute()
+        .data
+    )
+    if len(pending_rows) >= 3:
+        raise HTTPException(
+            status_code=429,
+            detail="您已有 3 筆待審核回報，請待站長審核後再提交",
+        )
+
     expected_amount = _PLAN_PRICE_TWD[body.plan]
     amt = int(body.amount) if body.amount and body.amount > 0 else expected_amount
     last5 = body.account_last5.strip()
@@ -244,17 +301,18 @@ async def submit_manual_payment_report(body: ManualReportCreate, db=Depends(get_
     row = res.data[0] if res.data else payload
     return {
         "success": True,
-        "report": row,
+        "report": _sanitize_report_for_user(row),
         "message": "已收到您的付款回報！站長核對入帳後將立即為您開通權限。",
     }
 
 
 @router.get("/reports/my")
 async def get_my_reports(
-    user_key: str = Query(..., min_length=2, max_length=160),
+    user_key: Optional[str] = Query(default=None, max_length=160),
+    user: Optional[AuthUser] = Depends(get_optional_user),
     db=Depends(get_db),
 ):
-    clean_key = _normalize_user_key(user_key)
+    clean_key = _resolve_user_key(user_key, user)
     rows = (
         db.table("manual_payment_reports")
         .select("*")
@@ -264,7 +322,7 @@ async def get_my_reports(
         .execute()
         .data
     )
-    return {"items": rows}
+    return {"items": [_sanitize_report_for_user(r) for r in rows]}
 
 
 # ================= Admin Endpoints (需 X-Admin-Key) =================

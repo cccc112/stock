@@ -76,6 +76,8 @@ ALTER TABLE alerts ADD COLUMN IF NOT EXISTS value TEXT;
 ALTER TABLE alerts ADD COLUMN IF NOT EXISTS message TEXT;
 ALTER TABLE alerts ALTER COLUMN condition TYPE TEXT;
 ALTER TABLE sim_transactions ADD COLUMN IF NOT EXISTS reason TEXT;
+ALTER TABLE portfolio_transactions ADD COLUMN IF NOT EXISTS user_id VARCHAR(120) NOT NULL DEFAULT 'public';
+CREATE INDEX IF NOT EXISTS idx_portfolio_tx_user ON portfolio_transactions(user_id);
 
 -- ================= 個人收款（方案 A Portaly 序號 / 方案 C 轉帳回報）與會員權限 =================
 CREATE TABLE IF NOT EXISTS user_memberships (

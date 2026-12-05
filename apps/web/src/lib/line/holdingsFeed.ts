@@ -72,6 +72,8 @@ export async function fetchHoldingsFromBackend(
   const headers: Record<string, string> = { Accept: "application/json" };
   if (authHeader && authHeader.trim()) {
     headers["Authorization"] = authHeader.trim();
+  } else if (process.env.ADMIN_API_KEY?.trim()) {
+    headers["X-Admin-Key"] = process.env.ADMIN_API_KEY.trim();
   }
 
   const [realRes, simRes] = await Promise.allSettled([

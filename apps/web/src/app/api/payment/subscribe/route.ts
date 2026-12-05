@@ -248,7 +248,7 @@ export async function POST(req: NextRequest) {
       itemName,
       returnUrl: `${origin}/api/payment/ecpay-callback`,
       periodReturnUrl: `${origin}/api/payment/ecpay-callback`,
-      clientBackUrl: `${origin}/alerts?subscribed=true&plan=${plan}&orderId=${tradeNo}`,
+      clientBackUrl: `${origin}/alerts?payment_return=1&plan=${plan}&orderId=${tradeNo}`,
     });
 
     return NextResponse.json({

@@ -285,9 +285,14 @@ export default function ShareDiagnosisCardModal({
     setPushingLine(true);
     setPushMsg("");
     try {
+      const token =
+        typeof window !== "undefined" ? localStorage.getItem("stock_google_id_token") : null;
       const res = await fetch("/api/line/push", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({
           type: "radar",
           mode: "broadcast",

@@ -28,7 +28,8 @@ class Settings(BaseSettings):
 
     # App
     app_name: str = "AI Stock Monitor"
-    debug: bool = True
+    debug: bool = False
+    cors_origins: str = "https://stock-green-ten.vercel.app,http://localhost:3000,http://127.0.0.1:3000,capacitor://localhost,http://localhost"
 
     model_config = {"env_file": "../../.env", "env_file_encoding": "utf-8", "extra": "ignore"}
 

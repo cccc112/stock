@@ -8,6 +8,7 @@ import psycopg
 from fastapi.responses import JSONResponse
 
 from app.services.cache import cache_service
+from app.core.config import get_settings
 from app.core.rate_limit import RateLimitMiddleware
 from app.api.v1 import stocks, watchlist, portfolio, quant, alerts, ai, simulator, market, institutions, research, billing
 
@@ -90,17 +91,38 @@ async def lifespan(app: FastAPI):
         except Exception:
             pass
 
-app = FastAPI(title="AI Stock Monitor API", lifespan=lifespan)
+_settings = get_settings()
+_cors_origins = [o.strip() for o in _settings.cors_origins.split(",") if o.strip()]
+
+app = FastAPI(
+    title="AI Stock Monitor API",
+    lifespan=lifespan,
+    docs_url="/docs" if _settings.debug else None,
+    redoc_url="/redoc" if _settings.debug else None,
+    openapi_url="/openapi.json" if _settings.debug else None,
+)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_cors_origins,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Admin-Key", "X-Gemini-Key", "Accept"],
 )
 
 app.add_middleware(RateLimitMiddleware)
+
+
+@app.middleware("http")
+async def add_security_headers(request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    path = request.url.path or ""
+    if path.startswith("/api/v1/billing") or path.startswith("/api/v1/portfolio"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 @app.exception_handler(psycopg.errors.UniqueViolation)
 async def _unique_violation(_, exc):

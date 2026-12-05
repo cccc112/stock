@@ -294,12 +294,19 @@ export const apiInstitutions = {
 };
 
 export const apiBilling = {
-  getStatus: (userKey: string) =>
-    api.get('/billing/status', { params: { user_key: userKey }, timeout: 15000 }),
-  redeemCode: (code: string, userKey: string) =>
-    api.post('/billing/redeem', { code, user_key: userKey }, { timeout: 15000 }),
+  getStatus: (userKey?: string) =>
+    api.get('/billing/status', {
+      params: userKey ? { user_key: userKey } : {},
+      timeout: 15000,
+    }),
+  redeemCode: (code: string, userKey?: string) =>
+    api.post(
+      '/billing/redeem',
+      userKey ? { code, user_key: userKey } : { code },
+      { timeout: 15000 }
+    ),
   submitReport: (payload: {
-    user_key: string;
+    user_key?: string;
     plan: 'standard' | 'pro';
     amount?: number;
     payment_method: 'bank' | 'jkopay' | 'linepay' | 'portaly';
@@ -308,8 +315,11 @@ export const apiBilling = {
     bind_code?: string;
     note?: string;
   }) => api.post('/billing/report', payload, { timeout: 15000 }),
-  getMyReports: (userKey: string) =>
-    api.get('/billing/reports/my', { params: { user_key: userKey }, timeout: 15000 }),
+  getMyReports: (userKey?: string) =>
+    api.get('/billing/reports/my', {
+      params: userKey ? { user_key: userKey } : {},
+      timeout: 15000,
+    }),
   adminGenerateCodes: (
     adminKey: string,
     payload: { plan: 'standard' | 'pro'; duration_days: number; count: number; note?: string }

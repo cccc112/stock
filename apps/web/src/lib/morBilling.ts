@@ -99,7 +99,7 @@ export async function createLemonSqueezyCheckout(options: {
         type: "checkouts",
         attributes: {
           product_options: {
-            redirect_url: `${options.origin}/alerts?subscribed=true&plan=${options.plan}&provider=lemonsqueezy`,
+            redirect_url: `${options.origin}/alerts?payment_return=1&plan=${options.plan}&provider=lemonsqueezy`,
           },
           checkout_options: {
             embed: false,
@@ -170,7 +170,7 @@ export async function createPolarCheckout(options: {
     },
     body: JSON.stringify({
       products: [cfg.productId],
-      success_url: `${options.origin}/alerts?subscribed=true&plan=${options.plan}&provider=polar&orderId={CHECKOUT_ID}`,
+      success_url: `${options.origin}/alerts?payment_return=1&plan=${options.plan}&provider=polar&orderId={CHECKOUT_ID}`,
       ...(options.customerEmail ? { customer_email: options.customerEmail } : {}),
       metadata,
     }),

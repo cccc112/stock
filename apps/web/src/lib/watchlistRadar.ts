@@ -342,10 +342,15 @@ export async function runWatchlistRadarScan(): Promise<RadarAlertEvent[]> {
 
       // ★ 嚴格限定：僅在台股交易時段，且標的是「當天熱門 10 檔」或「庫存持股」時才推播至 LINE ★
       if (lineAutoPushEnabled && isTwMarketTradingHours(true) && eligibleForLine) {
-        fetch("/api/line/push", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
+        const googleToken = localStorage.getItem("stock_google_id_token");
+        if (googleToken) {
+          fetch("/api/line/push", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${googleToken}`,
+            },
+            body: JSON.stringify({
             type: "radar",
             mode: "broadcast",
             data: {
@@ -379,6 +384,7 @@ export async function runWatchlistRadarScan(): Promise<RadarAlertEvent[]> {
             }
           })
           .catch(() => {});
+        }
       }
 
       // 發送系統桌面 Notification（純靜音視覺通知）

@@ -82,6 +82,25 @@ interface MyPaymentReport {
   created_at: string;
 }
 
+function getOrCreateGuestBillingKey(): string {
+  if (typeof window === "undefined") return "";
+  const STORAGE_KEY = "omnitick_guest_billing_key";
+  try {
+    const existing = (localStorage.getItem(STORAGE_KEY) || "").trim().toLowerCase();
+    if (/^guest_[0-9a-f]{24,64}$/.test(existing)) {
+      return existing;
+    }
+    const bytes = new Uint8Array(12);
+    window.crypto.getRandomValues(bytes);
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    const generated = `guest_${hex}`;
+    localStorage.setItem(STORAGE_KEY, generated);
+    return generated;
+  } catch {
+    return "";
+  }
+}
+
 export default function LineBindingCard({ compact = false }: LineBindingCardProps) {
   const [bindCode, setBindCode] = useState("");
   const [userKey, setUserKey] = useState("");
@@ -126,19 +145,27 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
         apiBilling.getStatus(key),
         apiBilling.getMyReports(key),
       ]);
-      if (statusRes.status === "fulfilled" && statusRes.value?.data?.active) {
-        const m = statusRes.value.data;
-        const verifiedVip: VipStatus = {
-          plan: m.plan === "standard" ? "standard" : "pro",
-          orderId: m.last_order_id || "VERIFIED",
-          activatedAt: new Date().toISOString(),
-          expiresAt: m.expires_at,
-          daysLeft: m.days_left,
-        };
-        setVipStatus(verifiedVip);
-        try {
-          localStorage.setItem("omnitick_vip_status", JSON.stringify(verifiedVip));
-        } catch {}
+      if (statusRes.status === "fulfilled") {
+        const m = statusRes.value?.data;
+        if (m?.active) {
+          const verifiedVip: VipStatus = {
+            plan: m.plan === "standard" ? "standard" : "pro",
+            orderId: m.last_order_id || "VERIFIED",
+            activatedAt: new Date().toISOString(),
+            expiresAt: m.expires_at,
+            daysLeft: m.days_left,
+          };
+          setVipStatus(verifiedVip);
+          try {
+            localStorage.setItem("omnitick_vip_status", JSON.stringify(verifiedVip));
+          } catch {}
+        } else {
+          // 伺服器明確回傳未開通：清除任何殘留或偽造的本地 VIP 狀態
+          setVipStatus(null);
+          try {
+            localStorage.removeItem("omnitick_vip_status");
+          } catch {}
+        }
       }
       if (reportsRes.status === "fulfilled" && Array.isArray(reportsRes.value?.data?.items)) {
         setMyReports(reportsRes.value.data.items);
@@ -150,8 +177,7 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
 
   useEffect(() => {
     let alive = true;
-    queueMicrotask(() => {
-      if (!alive) return;
+    const initMembership = () => {
       const ns = getCurrentUserNamespace();
       const storageKey = `line_bind_code_${ns}`;
       let code = localStorage.getItem(storageKey);
@@ -160,9 +186,15 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
         localStorage.setItem(storageKey, code);
       }
       setBindCode(code);
-      const effectiveKey = ns && ns !== "default" ? ns : code;
+      const effectiveKey = ns && ns !== "default" ? ns : getOrCreateGuestBillingKey();
       setUserKey(effectiveKey);
       syncServerMembership(effectiveKey);
+      return effectiveKey;
+    };
+
+    queueMicrotask(() => {
+      if (!alive) return;
+      const effectiveKey = initMembership();
 
       const enabled = localStorage.getItem("line_auto_push_enabled") !== "false";
       setAutoPushEnabled(enabled);
@@ -174,25 +206,12 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
         if (savedVip) setVipStatus(JSON.parse(savedVip));
       } catch {}
 
-      // 處理刷卡成功或失敗導回參數 (?subscribed=true&plan=...&orderId=...)
+      // 付款頁面返回：絕不信任網址列參數直接開通，僅向後端核實真實會員狀態
       try {
         const sp = new URLSearchParams(window.location.search);
-        if (sp.get("subscribed") === "true") {
-          const returnedPlan: "standard" | "pro" =
-            sp.get("plan") === "standard" ? "standard" : "pro";
-          const returnedOrderId = sp.get("orderId") || `CARD${Date.now().toString().slice(-8)}`;
-          const newVip: VipStatus = {
-            plan: returnedPlan,
-            orderId: returnedOrderId,
-            activatedAt: new Date().toISOString(),
-          };
-          setVipStatus(newVip);
-          localStorage.setItem("omnitick_vip_status", JSON.stringify(newVip));
-          setPaymentSuccessNotice(
-            `🎉 付款完成！已為您啟用「${
-              returnedPlan === "pro" ? "Pro 旗艦版" : "標準版"
-            }」(#${returnedOrderId})`
-          );
+        if (sp.get("subscribed") === "true" || sp.get("payment_return") === "1") {
+          setPaymentSuccessNotice("已返回本站，正在向伺服器核實您的付款與會員狀態…");
+          syncServerMembership(effectiveKey);
           window.history.replaceState({}, "", window.location.pathname);
         } else if (sp.get("payment_error")) {
           setPaymentSuccessNotice(`⚠️ 線上刷卡未完成：${sp.get("payment_error")}`);
@@ -204,7 +223,11 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
     const handleAutoPushed = (e: CustomEvent<AutoPushLog>) => {
       if (e?.detail) setLastPushLog(e.detail);
     };
+    const handleAuthChanged = () => {
+      if (alive) initMembership();
+    };
     window.addEventListener("line_auto_pushed", handleAutoPushed as EventListener);
+    window.addEventListener("stock_auth_changed", handleAuthChanged);
 
     fetch("/api/line/push")
       .then((r) => (r.ok ? r.json() : null))
@@ -233,6 +256,7 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
     return () => {
       alive = false;
       window.removeEventListener("line_auto_pushed", handleAutoPushed as EventListener);
+      window.removeEventListener("stock_auth_changed", handleAuthChanged);
     };
   }, [syncServerMembership]);
 
@@ -322,7 +346,7 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
       setRedeemFeedback({ ok: false, msg: "請輸入完整的 VIP 兌換序號（例：OT-PRO-XXXX-XXXX）" });
       return;
     }
-    const key = userKey || bindCode;
+    const key = userKey || getOrCreateGuestBillingKey();
     if (!key) {
       setRedeemFeedback({ ok: false, msg: "尚未取得使用者識別碼，請重新整理頁面後再試" });
       return;
@@ -376,7 +400,7 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
       setReportFeedback({ ok: false, msg: "請填寫轉帳帳號末五碼（或交易序號）" });
       return;
     }
-    const key = userKey || bindCode;
+    const key = userKey || getOrCreateGuestBillingKey();
     setSubmittingReport(true);
     setReportFeedback(null);
     try {
@@ -1102,7 +1126,7 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
                       className="w-full px-3.5 py-2.5 rounded-lg bg-slate-950 border border-slate-700 text-sm font-mono font-bold tracking-wider text-amber-300 placeholder:text-slate-600 focus:outline-none focus:border-sky-500"
                     />
                     <div className="text-[10px] font-mono text-slate-500">
-                      開通對象帳號：{userKey || bindCode || "載入中..."}
+                      開通對象帳號：{userKey || "載入中..."}
                     </div>
                   </div>
 
