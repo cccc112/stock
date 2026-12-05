@@ -9,7 +9,7 @@ import secrets
 from typing import Any, Dict, List, Literal, Optional
 import uuid
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from app.core.auth import AuthUser, get_optional_user
@@ -168,16 +168,11 @@ class AdminApproveReportRequest(BaseModel):
     duration_days: int = Field(default=30, ge=1, le=3650)
 
 
-# ================= Public / User Endpoints =================
+class IapSyncRequest(BaseModel):
+    user_key: Optional[str] = Field(default=None, max_length=160)
 
-@router.get("/status")
-async def get_membership_status(
-    user_key: Optional[str] = Query(default=None, max_length=160),
-    user: Optional[AuthUser] = Depends(get_optional_user),
-    db=Depends(get_db),
-):
-    clean_key = _resolve_user_key(user_key, user)
-    rows = db.table("user_memberships").select("*").eq("user_key", clean_key).execute().data
+
+def _format_membership_status(clean_key: str, rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     if not rows:
         return {
             "active": False,
@@ -187,7 +182,6 @@ async def get_membership_status(
             "days_left": 0,
             "last_order_id": None,
         }
-
     row = rows[0]
     exp = _parse_iso_dt(row.get("expires_at"))
     now = _now_utc()
@@ -201,6 +195,164 @@ async def get_membership_status(
         "days_left": days_left if active else 0,
         "last_order_id": row.get("last_order_id"),
     }
+
+
+def _verify_revenuecat_webhook(authorization: Optional[str]) -> None:
+    expected = (get_settings().revenuecat_webhook_auth or "").strip()
+    if not expected:
+        raise HTTPException(
+            status_code=503,
+            detail="後端尚未設定 REVENUECAT_WEBHOOK_AUTH",
+        )
+    provided = (authorization or "").strip()
+    if provided.lower().startswith("bearer "):
+        provided = provided[7:].strip()
+    if not provided or not hmac.compare_digest(provided, expected):
+        raise HTTPException(status_code=401, detail="Invalid webhook authorization")
+
+
+def _map_iap_plan(product_id: str, entitlement_ids: List[str]) -> Literal["standard", "pro"]:
+    pid = (product_id or "").lower()
+    if "pro" in pid or any("pro" in str(eid).lower() for eid in (entitlement_ids or [])):
+        return "pro"
+    return "standard"
+
+
+def _normalize_iap_user_key(raw_id: str) -> str:
+    clean = str(raw_id or "").strip().lower()
+    if not clean or len(clean) > 160:
+        raise HTTPException(status_code=400, detail="Missing or invalid app_user_id")
+    if clean.startswith("$rcanonymousid:"):
+        raise HTTPException(status_code=400, detail="Anonymous RevenueCat ID is not bound")
+    return clean
+
+
+def process_revenuecat_event(event: Dict[str, Any], db) -> Dict[str, Any]:
+    """
+    權威處理 RevenueCat Apple/Google IAP Webhook 事件：
+    1. 以 event_id 做冪等檢查防重放
+    2. 僅信任 RevenueCat 伺服器轉發之 Apple/Google 驗簽結果與 expiration_at_ms
+    """
+    event_id = str(event.get("id") or "").strip()
+    event_type = str(event.get("type") or "").strip().upper()
+    if not event_id or not event_type:
+        raise HTTPException(status_code=400, detail="Missing event id or type")
+
+    app_user_id = _normalize_iap_user_key(str(event.get("app_user_id") or ""))
+    product_id = str(event.get("product_id") or "").strip()
+    entitlement_ids = event.get("entitlement_ids") or []
+    if not isinstance(entitlement_ids, list):
+        entitlement_ids = []
+    store = str(event.get("store") or "UNKNOWN").strip().upper()
+    transaction_id = str(event.get("transaction_id") or event_id).strip()
+    cancel_reason = str(event.get("cancel_reason") or "").strip().upper()
+    exp_ms = event.get("expiration_at_ms")
+
+    now = _now_utc()
+    exp_dt = (
+        datetime.fromtimestamp(float(exp_ms) / 1000.0, tz=timezone.utc)
+        if exp_ms
+        else (now + timedelta(days=30))
+    )
+
+    existing_ev = db.table("iap_webhook_events").select("event_id").eq("event_id", event_id).execute().data
+    if existing_ev:
+        return {"received": True, "duplicate": True, "event_id": event_id}
+
+    db.table("iap_webhook_events").insert(
+        {
+            "event_id": event_id[:120],
+            "app_user_id": app_user_id,
+            "event_type": event_type[:60],
+            "store": store[:30],
+            "product_id": product_id[:120] or None,
+            "expires_at": exp_dt.isoformat(),
+            "processed_at": now.isoformat(),
+        }
+    ).execute()
+
+    grant_types = {
+        "INITIAL_PURCHASE",
+        "RENEWAL",
+        "UNCANCELLATION",
+        "PRODUCT_CHANGE",
+        "NON_RENEWING_PURCHASE",
+    }
+    plan = _map_iap_plan(product_id, entitlement_ids)
+
+    if event_type in grant_types:
+        order_ref = f"IAP:{store}:{transaction_id}"[:80]
+        db.table("user_memberships").upsert(
+            {
+                "user_key": app_user_id,
+                "plan": plan,
+                "status": "active",
+                "expires_at": exp_dt.isoformat(),
+                "last_order_id": order_ref,
+                "updated_at": now.isoformat(),
+            },
+            on_conflict="user_key",
+        ).execute()
+    elif event_type in {"EXPIRATION", "REFUND"} or (
+        event_type == "CANCELLATION" and cancel_reason == "CUSTOMER_SUPPORT"
+    ):
+        is_refund = event_type == "REFUND" or cancel_reason == "CUSTOMER_SUPPORT"
+        db.table("user_memberships").update(
+            {
+                "status": "revoked" if is_refund else "expired",
+                "expires_at": now.isoformat() if is_refund else exp_dt.isoformat(),
+                "updated_at": now.isoformat(),
+            }
+        ).eq("user_key", app_user_id).execute()
+
+    return {
+        "received": True,
+        "event_id": event_id,
+        "event_type": event_type,
+        "handled": True,
+    }
+
+
+# ================= Public / User Endpoints =================
+
+@router.get("/status")
+async def get_membership_status(
+    user_key: Optional[str] = Query(default=None, max_length=160),
+    user: Optional[AuthUser] = Depends(get_optional_user),
+    db=Depends(get_db),
+):
+    clean_key = _resolve_user_key(user_key, user)
+    rows = db.table("user_memberships").select("*").eq("user_key", clean_key).execute().data
+    return _format_membership_status(clean_key, rows)
+
+
+@router.post("/iap/sync")
+async def sync_iap_membership(
+    body: IapSyncRequest,
+    user: Optional[AuthUser] = Depends(get_optional_user),
+    db=Depends(get_db),
+):
+    """僅讀取後端經 Apple/Google IAP Webhook 驗證寫入的權威會員狀態，絕不信任前端自報購買。"""
+    clean_key = _resolve_user_key(body.user_key, user)
+    rows = db.table("user_memberships").select("*").eq("user_key", clean_key).execute().data
+    return _format_membership_status(clean_key, rows)
+
+
+@router.post("/webhooks/revenuecat")
+async def revenuecat_iap_webhook(
+    request: Request,
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    db=Depends(get_db),
+):
+    _verify_revenuecat_webhook(authorization)
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
+    event = payload.get("event") if isinstance(payload, dict) else None
+    if not isinstance(event, dict):
+        raise HTTPException(status_code=400, detail="Missing event object")
+    return process_revenuecat_event(event, db)
 
 
 @router.post("/redeem")

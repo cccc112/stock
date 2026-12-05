@@ -1,0 +1,36 @@
+{
+  "expo": {
+    "name": "OmniTick 智投看盤",
+    "slug": "omnitick-stock",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "omnitick",
+    "userInterfaceStyle": "dark",
+    "newArchEnabled": true,
+    "ios": {
+      "bundleIdentifier": "com.omnitick.stock",
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": false
+        },
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "package": "com.omnitick.stock",
+      "usesCleartextTraffic": false,
+      "permissions": [
+        "POST_NOTIFICATIONS"
+      ]
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      "expo-notifications"
+    ],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}

@@ -262,6 +262,137 @@ class SecurityHardeningTests(unittest.TestCase):
         self.assertIsNone(port_mod._fetch_scoped_transactions(None, None, None))
         self.assertFalse(port_mod._is_valid_admin_key("wrong"))
 
+    def test_revenuecat_iap_webhook_auth_idempotency_and_refund(self):
+        billing = importlib.import_module("app.api.v1.billing")
+        cfg_mod = importlib.import_module("app.core.config")
+        http_exc = sys.modules["fastapi"].HTTPException
+
+        # Stub get_settings on billing module
+        orig_get_settings = billing.get_settings
+        try:
+            billing.get_settings = lambda: cfg_mod.Settings(revenuecat_webhook_auth="")
+            with self.assertRaises(http_exc) as ctx:
+                billing._verify_revenuecat_webhook("Bearer anything")
+            self.assertEqual(ctx.exception.status_code, 503)
+
+            billing.get_settings = lambda: cfg_mod.Settings(revenuecat_webhook_auth="rc_secret_xyz")
+            with self.assertRaises(http_exc) as ctx:
+                billing._verify_revenuecat_webhook("Bearer wrong_secret")
+            self.assertEqual(ctx.exception.status_code, 401)
+
+            billing._verify_revenuecat_webhook("Bearer rc_secret_xyz")
+            billing._verify_revenuecat_webhook("rc_secret_xyz")
+        finally:
+            billing.get_settings = orig_get_settings
+
+        # Plan mapping check
+        self.assertEqual(billing._map_iap_plan("omnitick_pro_monthly", []), "pro")
+        self.assertEqual(billing._map_iap_plan("omnitick_standard_monthly", []), "standard")
+        self.assertEqual(billing._map_iap_plan("tier_m", ["pro_access"]), "pro")
+
+        # In-memory fake DB matching chainable db.table(...).select/insert/update/upsert/eq/execute
+        tables = {"iap_webhook_events": [], "user_memberships": []}
+
+        class _FakeResult:
+            def __init__(self, data):
+                self.data = data
+
+        class _FakeQuery:
+            def __init__(self, name):
+                self.name = name
+                self.op = "select"
+                self.payload = None
+                self.filters = []
+                self.conflict = None
+
+            def select(self, *_):
+                self.op = "select"
+                return self
+
+            def insert(self, payload):
+                self.op = "insert"
+                self.payload = payload
+                return self
+
+            def update(self, payload):
+                self.op = "update"
+                self.payload = payload
+                return self
+
+            def upsert(self, payload, on_conflict=None):
+                self.op = "upsert"
+                self.payload = payload
+                self.conflict = on_conflict
+                return self
+
+            def eq(self, col, val):
+                self.filters.append((col, val))
+                return self
+
+            def _matches(self, row):
+                return all(row.get(c) == v for c, v in self.filters)
+
+            def execute(self):
+                rows = tables[self.name]
+                if self.op == "select":
+                    return _FakeResult([r for r in rows if self._matches(r)])
+                if self.op == "insert":
+                    rows.append(dict(self.payload))
+                    return _FakeResult([self.payload])
+                if self.op == "upsert":
+                    key_col = self.conflict or "id"
+                    for i, r in enumerate(rows):
+                        if r.get(key_col) == self.payload.get(key_col):
+                            rows[i] = dict(self.payload)
+                            return _FakeResult([rows[i]])
+                    rows.append(dict(self.payload))
+                    return _FakeResult([self.payload])
+                if self.op == "update":
+                    updated = []
+                    for r in rows:
+                        if self._matches(r):
+                            r.update(self.payload)
+                            updated.append(r)
+                    return _FakeResult(updated)
+                return _FakeResult([])
+
+        class _FakeDb:
+            def table(self, name):
+                return _FakeQuery(name)
+
+        fake_db = _FakeDb()
+        future_ms = 4102444800000  # 2100-01-01T00:00:00Z
+        ev = {
+            "id": "evt-1001",
+            "type": "INITIAL_PURCHASE",
+            "app_user_id": "google:1234567890",
+            "product_id": "omnitick_pro_monthly",
+            "store": "APP_STORE",
+            "transaction_id": "tx-apple-1",
+            "expiration_at_ms": future_ms,
+        }
+        r1 = billing.process_revenuecat_event(ev, fake_db)
+        self.assertTrue(r1["handled"])
+        self.assertEqual(len(tables["user_memberships"]), 1)
+        self.assertEqual(tables["user_memberships"][0]["plan"], "pro")
+        self.assertEqual(tables["user_memberships"][0]["status"], "active")
+
+        # Duplicate event_id must be ignored idempotently
+        r2 = billing.process_revenuecat_event(ev, fake_db)
+        self.assertTrue(r2["duplicate"])
+        self.assertEqual(len(tables["iap_webhook_events"]), 1)
+
+        # Refund event revokes access immediately
+        refund_ev = {
+            "id": "evt-1002",
+            "type": "REFUND",
+            "app_user_id": "google:1234567890",
+            "product_id": "omnitick_pro_monthly",
+            "store": "APP_STORE",
+        }
+        billing.process_revenuecat_event(refund_ev, fake_db)
+        self.assertEqual(tables["user_memberships"][0]["status"], "revoked")
+
 
 if __name__ == "__main__":
     unittest.main()

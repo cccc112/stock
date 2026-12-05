@@ -119,3 +119,13 @@ CREATE TABLE IF NOT EXISTS manual_payment_reports (
 );
 CREATE INDEX IF NOT EXISTS idx_manual_reports_status ON manual_payment_reports(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_manual_reports_user ON manual_payment_reports(user_key, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS iap_webhook_events (
+  event_id     VARCHAR(120) PRIMARY KEY,
+  app_user_id  VARCHAR(160) NOT NULL,
+  event_type   VARCHAR(60) NOT NULL,
+  store        VARCHAR(30),
+  product_id   VARCHAR(120),
+  expires_at   TIMESTAMPTZ,
+  processed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
