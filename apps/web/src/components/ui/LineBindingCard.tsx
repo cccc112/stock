@@ -22,7 +22,7 @@ import {
   KeyRound,
   Landmark,
 } from "lucide-react";
-import { getCurrentUserNamespace } from "@/hooks/useAuth";
+import { getCurrentUserNamespace, requestLoginModal } from "@/hooks/useAuth";
 import { refreshSyncedHoldingsFromApi } from "@/lib/holdingsSync";
 import { apiBilling, apiErrorMessage } from "@/lib/api";
 
@@ -282,7 +282,10 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
         body: JSON.stringify({ holdings }),
       });
       const data = await res.json();
-      if (data?.success && data.target) {
+      if (res.status === 401) {
+        setNotifyFeedback("⚠️ 請先重新登入 Google 帳號後再發送 LINE 推播");
+        requestLoginModal();
+      } else if (data?.success && data.target) {
         const sentHoldingsCount = Array.isArray(data.holdings) ? data.holdings.length : holdings.length;
         const logItem: AutoPushLog = {
           symbol: data.target.symbol,

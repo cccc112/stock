@@ -46,6 +46,17 @@ export function getChannelAccessToken(): LineTokenResult {
     }
   }
 
+  // 僅針對名稱包含 LINE / CHANNEL 且同時含 TOKEN / ACCESS 的伺服器環境變數做大小寫與舊別名相容
+  for (const [key, rawVal] of Object.entries(process.env)) {
+    const upperKey = key.toUpperCase();
+    if (!upperKey.includes("LINE") && !upperKey.includes("CHANNEL")) continue;
+    if (!upperKey.includes("TOKEN") && !upperKey.includes("ACCESS")) continue;
+    const val = cleanToken(rawVal);
+    if (val && val.length >= 80) {
+      return { token: val, source: "env_compat" };
+    }
+  }
+
   return { token: "", source: "none" };
 }
 
@@ -99,15 +110,17 @@ export async function fetchTokenFromOAuth(
 }
 
 /**
- * 僅從明確的伺服器環境變數讀取 Channel ID 與 Channel Secret（移除任何 NEXT_PUBLIC_ 與全環境模糊掃描）
+ * 從伺服器端環境變數讀取 Channel ID 與 Channel Secret（僅限包含 LINE / CHANNEL 的鍵名，絕不掃描無關環境變數）
  */
 export function findChannelCredentials(): { channelId?: string; channelSecret?: string } {
   const idCandidates = [
     process.env.LINE_CHANNEL_ID,
     process.env.CHANNEL_ID,
     process.env.LINE_CLIENT_ID,
+    process.env.CLIENT_ID,
+    process.env.LINE_ID,
   ];
-  const channelId = idCandidates
+  let channelId = idCandidates
     .map((c) => cleanToken(c))
     .find((c) => c.length >= 8 && /^\d+$/.test(c));
 
@@ -115,10 +128,42 @@ export function findChannelCredentials(): { channelId?: string; channelSecret?: 
     process.env.LINE_CHANNEL_SECRET,
     process.env.CHANNEL_SECRET,
     process.env.LINE_CLIENT_SECRET,
+    process.env.CLIENT_SECRET,
+    process.env.LINE_SECRET,
   ];
-  const channelSecret = secretCandidates
+  let channelSecret = secretCandidates
     .map((c) => cleanToken(c))
     .find((c) => c.length >= 25);
+
+  if (!channelId || !channelSecret) {
+    for (const [k, rawVal] of Object.entries(process.env)) {
+      if (typeof rawVal !== "string") continue;
+      const upper = k.toUpperCase();
+      if (!upper.includes("LINE") && !upper.includes("CHANNEL")) continue;
+      const clean = cleanToken(rawVal);
+      if (!clean) continue;
+
+      if (!channelId) {
+        if (/^\d{8,14}$/.test(clean)) {
+          channelId = clean;
+        } else {
+          const idMatch = clean.match(/(?:^|[^\d])(20\d{8})(?:[^\d]|$)/);
+          if (idMatch) channelId = idMatch[1];
+        }
+      }
+
+      if (!channelSecret) {
+        if (/^[a-fA-F0-9]{32}$/.test(clean)) {
+          channelSecret = clean;
+        } else {
+          const secretMatch = clean.match(/(?:^|[^a-fA-F0-9])([a-fA-F0-9]{32})(?:[^a-fA-F0-9]|$)/);
+          if (secretMatch) channelSecret = secretMatch[1];
+        }
+      }
+
+      if (channelId && channelSecret) break;
+    }
+  }
 
   return { channelId, channelSecret };
 }

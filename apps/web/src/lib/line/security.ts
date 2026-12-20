@@ -84,7 +84,7 @@ export async function verifyGoogleBearerToken(
   const authHeader = (req.headers.get("authorization") || "").trim();
   if (!authHeader.toLowerCase().startsWith("bearer ")) return null;
   const token = authHeader.slice(7).trim();
-  if (!token || !token.startsWith("eyJ") || token.length < 40) return null;
+  if (!token || token.length < 20) return null;
 
   const now = Date.now();
   const cached = GOOGLE_TOKEN_CACHE.get(token);
@@ -93,22 +93,40 @@ export async function verifyGoogleBearerToken(
   }
 
   try {
-    const res = await fetch(
-      `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(token)}`,
-      { signal: AbortSignal.timeout(4000) }
-    );
-    if (!res.ok) return null;
-    const data = await res.json();
-    const sub = String(data?.sub || "").trim();
-    const email = String(data?.email || "").trim().toLowerCase();
-    const emailVerified = data?.email_verified === true || data?.email_verified === "true";
-    const expectedAud = (process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || "").trim();
-    if (!sub || !email || !emailVerified) return null;
-    if (expectedAud && String(data?.aud || "").trim() !== expectedAud) return null;
+    // 1. JWT ID Token (eyJ...)：透過 Google tokeninfo 端點驗證簽章與受眾
+    if (token.startsWith("eyJ") && token.length >= 40) {
+      const res = await fetch(
+        `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(token)}`,
+        { signal: AbortSignal.timeout(4000) }
+      );
+      if (!res.ok) return null;
+      const data = await res.json();
+      const sub = String(data?.sub || "").trim();
+      const email = String(data?.email || "").trim().toLowerCase();
+      const emailVerified = data?.email_verified === true || data?.email_verified === "true";
+      const expectedAud = (process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || "").trim();
+      if (!sub || !email || !emailVerified) return null;
+      if (expectedAud && String(data?.aud || "").trim() !== expectedAud) return null;
 
-    const tokenExpMs = Number(data?.exp || 0) * 1000;
-    const cacheExp = Math.min(now + 5 * 60_000, tokenExpMs > now ? tokenExpMs : now + 5 * 60_000);
-    GOOGLE_TOKEN_CACHE.set(token, { sub, email, expMs: cacheExp });
+      const tokenExpMs = Number(data?.exp || 0) * 1000;
+      const cacheExp = Math.min(now + 5 * 60_000, tokenExpMs > now ? tokenExpMs : now + 5 * 60_000);
+      GOOGLE_TOKEN_CACHE.set(token, { sub, email, expMs: cacheExp });
+      return { sub, email };
+    }
+
+    // 2. Google OAuth2 Access Token (ya29...)：透過 Google userinfo 端點向官方核實有效性與身分
+    const userInfoRes = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!userInfoRes.ok) return null;
+    const info = await userInfoRes.json();
+    const sub = String(info?.sub || "").trim();
+    const email = String(info?.email || "").trim().toLowerCase();
+    const emailVerified = info?.email_verified === true || info?.email_verified === "true";
+    if (!sub || !email || !emailVerified) return null;
+
+    GOOGLE_TOKEN_CACHE.set(token, { sub, email, expMs: now + 5 * 60_000 });
     return { sub, email };
   } catch {
     return null;
@@ -117,7 +135,7 @@ export async function verifyGoogleBearerToken(
 
 export function checkLineDispatchRateLimit(
   key: string,
-  maxRequests = 3,
+  maxRequests = 6,
   windowMs = 600_000,
   nowMs = Date.now()
 ): { allowed: boolean; retryAfterSec: number } {

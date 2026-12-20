@@ -1,5 +1,7 @@
 import logging
-from typing import Optional
+import time
+from typing import Dict, Optional, Tuple
+import httpx
 from fastapi import HTTPException, Security, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from google.auth.transport import requests
@@ -22,12 +24,65 @@ class AuthUser(BaseModel):
     role: str = "free"  # free | pro | admin
 
 
+_ACCESS_TOKEN_CACHE: Dict[str, Tuple[AuthUser, float]] = {}
+
+
+def _build_auth_user(sub: str, email: str, name: Optional[str], picture: Optional[str]) -> AuthUser:
+    settings = get_settings()
+    role = "free"
+    admin_email = getattr(settings, "admin_email", "")
+    if admin_email and email.lower() == admin_email.lower():
+        role = "admin"
+    return AuthUser(
+        id=f"usr_{sub[:16]}",
+        sub=sub,
+        email=email,
+        name=name,
+        picture=picture,
+        role=role,
+    )
+
+
+def _verify_google_access_token(token: str) -> Optional[AuthUser]:
+    now = time.time()
+    cached = _ACCESS_TOKEN_CACHE.get(token)
+    if cached and cached[1] > now:
+        return cached[0]
+
+    try:
+        resp = httpx.get(
+            "https://www.googleapis.com/oauth2/v3/userinfo",
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=4.0,
+        )
+        if resp.status_code != 200:
+            return None
+        info = resp.json()
+        sub = info.get("sub")
+        email = info.get("email")
+        verified = info.get("email_verified") is True or str(info.get("email_verified")).lower() == "true"
+        if not sub or not email or not verified:
+            return None
+        user = _build_auth_user(str(sub), str(email), info.get("name"), info.get("picture"))
+        _ACCESS_TOKEN_CACHE[token] = (user, now + 300)
+        return user
+    except Exception as e:
+        logger.debug("Google Access Token 驗證未通過: %s", e)
+        return None
+
+
 def verify_google_id_token(token: str) -> Optional[AuthUser]:
     """
-    使用 Google 官方公開 JWKS 驗證 ID Token 非對稱簽章與過期狀態
+    同時支援驗證：
+    1. Google ID Token (JWT, 以 Google JWKS 非對稱簽章驗證)
+    2. Google OAuth2 Access Token (向 Google userinfo 端點核實)
     """
     if not token or not token.strip():
         return None
+
+    clean = token.strip()
+    if not clean.startswith("eyJ") or clean.count(".") != 2:
+        return _verify_google_access_token(clean)
 
     settings = get_settings()
     audience = getattr(settings, "google_client_id", "") or None
@@ -35,7 +90,7 @@ def verify_google_id_token(token: str) -> Optional[AuthUser]:
     try:
         # verify_oauth2_token 自動由 Google JWKS 獲取公鑰並校驗
         idinfo = id_token.verify_oauth2_token(
-            token.strip(),
+            clean,
             requests.Request(),
             audience=audience,
             clock_skew_in_seconds=10,
@@ -46,20 +101,7 @@ def verify_google_id_token(token: str) -> Optional[AuthUser]:
         if not sub or not email:
             return None
 
-        # 簡單辨識站長/管理員信箱或預設角色
-        role = "free"
-        admin_email = getattr(settings, "admin_email", "")
-        if admin_email and email.lower() == admin_email.lower():
-            role = "admin"
-
-        return AuthUser(
-            id=f"usr_{sub[:16]}",
-            sub=sub,
-            email=email,
-            name=idinfo.get("name"),
-            picture=idinfo.get("picture"),
-            role=role,
-        )
+        return _build_auth_user(str(sub), str(email), idinfo.get("name"), idinfo.get("picture"))
     except Exception as e:
         logger.debug("Google ID Token 驗證未通過: %s", e)
         return None

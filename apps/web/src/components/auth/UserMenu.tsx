@@ -99,8 +99,8 @@ export default function UserMenu() {
                 });
                 const info = await res.json();
                 if (info?.email) {
-                  const idToken = tokenResponse?.id_token || "";
-                  loginWithGoogle(info.email, info.name, info.picture, idToken);
+                  const authToken = tokenResponse?.id_token || tokenResponse?.access_token || "";
+                  loginWithGoogle(info.email, info.name, info.picture, authToken);
                 }
               } catch (err) {
                 console.error("Failed to fetch userinfo", err);

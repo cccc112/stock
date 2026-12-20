@@ -7,6 +7,7 @@ import Badge from "@/components/ui/Badge";
 import Button from "@/components/ui/Button";
 import Link from "next/link";
 import { refreshSyncedHoldingsFromApi } from "@/lib/holdingsSync";
+import { requestLoginModal } from "@/hooks/useAuth";
 import {
   Sparkles,
   Zap,
@@ -50,7 +51,10 @@ export default function BearHeroRadar() {
         body: JSON.stringify({ holdings }),
       });
       const data = await res.json();
-      if (data?.success && data.target) {
+      if (res.status === 401) {
+        setPushResult("請先重新登入 Google 帳號後再發送 LINE 推播");
+        requestLoginModal();
+      } else if (data?.success && data.target) {
         const sentHoldingsCount = Array.isArray(data.holdings) ? data.holdings.length : holdings.length;
         setPushResult(
           sentHoldingsCount > 0

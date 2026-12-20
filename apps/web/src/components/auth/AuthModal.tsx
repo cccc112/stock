@@ -86,8 +86,8 @@ export default function AuthModal({ isOpen, onClose }: AuthModalProps) {
                 });
                 const info = await res.json();
                 if (info?.email) {
-                  const idToken = tokenResponse?.id_token || "";
-                  loginWithGoogle(info.email, info.name, info.picture, idToken);
+                  const authToken = tokenResponse?.id_token || tokenResponse?.access_token || "";
+                  loginWithGoogle(info.email, info.name, info.picture, authToken);
                   onClose();
                 } else {
                   setErrorMsg("無法取得 Google 使用者資訊，請重試。");

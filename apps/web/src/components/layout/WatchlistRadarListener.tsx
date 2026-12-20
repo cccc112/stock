@@ -77,14 +77,15 @@ export default function WatchlistRadarListener() {
         const lastCronTs = Number(localStorage.getItem("last_auto_line_cron_ts") || 0);
         const now = Date.now();
         if (now - lastCronTs > 25 * 60 * 1000) {
+          const token = typeof window !== "undefined" ? localStorage.getItem("stock_google_id_token") : null;
+          if (!token) return;
           localStorage.setItem("last_auto_line_cron_ts", String(now));
           const holdings = await refreshSyncedHoldingsFromApi(6500);
-          const token = typeof window !== "undefined" ? localStorage.getItem("stock_google_id_token") : null;
           fetch("/api/line/auto-notify", {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
-              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+              Authorization: `Bearer ${token}`,
             },
             body: JSON.stringify({ holdings }),
           })

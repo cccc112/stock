@@ -114,6 +114,9 @@ export function useAuthManager() {
             setUser(null);
           } else {
             setUser(parsed);
+            if (parsed.idToken && !localStorage.getItem(STORAGE_KEY_GOOGLE_ID_TOKEN)) {
+              localStorage.setItem(STORAGE_KEY_GOOGLE_ID_TOKEN, parsed.idToken);
+            }
             const userKey =
               localStorage.getItem(`byok_api_key_${parsed.id}`) ||
               localStorage.getItem(STORAGE_KEY_LEGACY_BYOK) ||
