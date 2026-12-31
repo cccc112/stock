@@ -96,6 +96,14 @@ def _verify_admin(x_admin_key: Optional[str] = Header(default=None, alias="X-Adm
         raise HTTPException(status_code=401, detail="管理員金鑰錯誤或未提供")
 
 
+def _require_billing_enabled() -> None:
+    if not get_settings().billing_enabled:
+        raise HTTPException(
+            status_code=403,
+            detail="目前全站功能免費開放，不需要付款、訂閱或兌換序號",
+        )
+
+
 def _extend_membership(
     db,
     user_key: str,
@@ -361,6 +369,7 @@ async def redeem_code(
     user: Optional[AuthUser] = Depends(get_optional_user),
     db=Depends(get_db),
 ):
+    _require_billing_enabled()
     clean_key = _resolve_user_key(body.user_key, user)
     clean_code = body.code.strip().upper().replace(" ", "")
     now = _now_utc()
@@ -414,6 +423,7 @@ async def submit_manual_payment_report(
     user: Optional[AuthUser] = Depends(get_optional_user),
     db=Depends(get_db),
 ):
+    _require_billing_enabled()
     clean_key = _resolve_user_key(body.user_key, user)
     pending_rows = (
         db.table("manual_payment_reports")

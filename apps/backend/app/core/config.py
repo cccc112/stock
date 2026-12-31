@@ -10,6 +10,8 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.8-flash"  # 失敗時依序退回 gemini-3.5-flash-lite / gemini-flash-latest
     # Billing / Admin / IAP
+    # 收費總開關：關閉時不受理序號兌換與轉帳回報（前端對應 NEXT_PUBLIC_BILLING_ENABLED）
+    billing_enabled: bool = False
     allow_public_shared_key: bool = True
     admin_api_key: str = ""
     revenuecat_webhook_auth: str = ""

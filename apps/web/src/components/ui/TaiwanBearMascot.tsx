@@ -24,6 +24,7 @@ import {
   ChevronRight,
   EyeOff,
 } from "lucide-react";
+import { BILLING_ENABLED } from "@/lib/billingFlag";
 
 type BearMood = "BULLISH" | "FEAR" | "NEUTRAL";
 type ActiveTab = "insight" | "fortune" | "interact";
@@ -462,7 +463,7 @@ export default function TaiwanBearMascot() {
                 >
                   <div className="flex items-center gap-2">
                     <Bell size={14} className="text-emerald-600 dark:text-emerald-400 group-hover:scale-110 transition-transform" />
-                    <span>綁定 LINE 官方推播 (開通 14 天 Pro)</span>
+                    <span>{BILLING_ENABLED ? "綁定 LINE 官方推播 (開通 14 天 Pro)" : "綁定 LINE 官方推播"}</span>
                   </div>
                   <span className="text-[10px] bg-emerald-500 text-white font-bold px-1.5 py-0.5 rounded">
                     FREE

@@ -94,7 +94,30 @@ function testSecurityHelpersDirectly() {
   assert.equal(crypto.timingSafeEqual(a, c), false);
 }
 
+function testBillingDisabledByDefault() {
+  const flagSrc = readWeb("src/lib/billingFlag.ts");
+  assert.match(
+    flagSrc,
+    /BILLING_ENABLED\s*=\s*process\.env\.NEXT_PUBLIC_BILLING_ENABLED\s*===\s*"true"/,
+    "billing must stay off unless explicitly enabled"
+  );
+
+  const subscribeSrc = readWeb("src/app/api/payment/subscribe/route.ts");
+  for (const method of ["GET", "POST"]) {
+    assert.match(
+      subscribeSrc,
+      new RegExp(`export async function ${method}\\([^)]*\\) \\{\\s*if \\(!BILLING_ENABLED\\)`),
+      `payment subscribe ${method} must check the billing switch first`
+    );
+  }
+
+  const cardSrc = readWeb("src/components/ui/LineBindingCard.tsx");
+  assert.ok(cardSrc.includes("{BILLING_ENABLED && !compact && ("), "pricing section must be behind the switch");
+  assert.ok(cardSrc.includes("{BILLING_ENABLED && checkoutPlan && ("), "checkout modal must be behind the switch");
+}
+
 testNextConfigHeaders();
+testBillingDisabledByDefault();
 testLineWebhookFailClosed();
 testLinePushAndAutoNotifyHardened();
 testVipSpoofingRemoved();
