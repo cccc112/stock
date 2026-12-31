@@ -22,9 +22,9 @@ import {
   KeyRound,
   Landmark,
 } from "lucide-react";
-import { getCurrentUserNamespace, requestLoginModal } from "@/hooks/useAuth";
+import { getCurrentUserNamespace, isAuthenticatedUser, requestLoginModal } from "@/hooks/useAuth";
 import { refreshSyncedHoldingsFromApi } from "@/lib/holdingsSync";
-import { apiBilling, apiErrorMessage } from "@/lib/api";
+import { apiBilling, apiErrorMessage, apiLine } from "@/lib/api";
 import { BILLING_ENABLED } from "@/lib/billingFlag";
 
 interface LineBindingCardProps {
@@ -103,7 +103,11 @@ function getOrCreateGuestBillingKey(): string {
 }
 
 export default function LineBindingCard({ compact = false }: LineBindingCardProps) {
+  // LINE 連結：null = 還不知道（未登入或讀取中）
+  const [lineLinked, setLineLinked] = useState<boolean | null>(null);
   const [bindCode, setBindCode] = useState("");
+  const [linkBusy, setLinkBusy] = useState(false);
+  const [linkMessage, setLinkMessage] = useState("");
   const [userKey, setUserKey] = useState("");
   const [copied, setCopied] = useState(false);
   const [copiedBank, setCopiedBank] = useState(false);
@@ -176,17 +180,32 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
     }
   }, []);
 
+  const refreshLineLink = useCallback(async () => {
+    if (!isAuthenticatedUser()) {
+      setLineLinked(null);
+      return;
+    }
+    const ns = getCurrentUserNamespace();
+    let linked: boolean | null = null;
+    try {
+      linked = Boolean((await apiLine.getLink()).data?.linked);
+    } catch {
+      // 讀不到狀態時維持未知，不顯示成已綁定
+    }
+    if (ns !== getCurrentUserNamespace()) return;
+    setLineLinked(linked);
+    if (linked) setBindCode("");
+  }, []);
+
   useEffect(() => {
     let alive = true;
     const initMembership = () => {
       const ns = getCurrentUserNamespace();
-      const storageKey = `line_bind_code_${ns}`;
-      let code = localStorage.getItem(storageKey);
-      if (!code) {
-        code = "V" + Math.floor(100000 + Math.random() * 900000);
-        localStorage.setItem(storageKey, code);
-      }
-      setBindCode(code);
+      // 舊版由瀏覽器自行產生的綁定碼沒有作用，清掉
+      localStorage.removeItem(`line_bind_code_${ns}`);
+      setBindCode("");
+      setLinkMessage("");
+      refreshLineLink();
       const effectiveKey = ns && ns !== "default" ? ns : getOrCreateGuestBillingKey();
       setUserKey(effectiveKey);
       syncServerMembership(effectiveKey);
@@ -261,7 +280,7 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
       window.removeEventListener("line_auto_pushed", handleAutoPushed as EventListener);
       window.removeEventListener("stock_auth_changed", handleAuthChanged);
     };
-  }, [syncServerMembership]);
+  }, [syncServerMembership, refreshLineLink]);
 
   const toggleAutoPush = () => {
     const next = !autoPushEnabled;
@@ -314,6 +333,49 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
       setIsTriggeringNotify(false);
     }
   }, []);
+
+  const handleLinkError = (err: unknown) => {
+    const status = (err as { response?: { status?: number } })?.response?.status;
+    if (status === 401) {
+      setLinkMessage("請先重新登入 Google 帳號");
+      requestLoginModal();
+    } else {
+      setLinkMessage(apiErrorMessage(err));
+    }
+  };
+
+  const handleCreateBindCode = async () => {
+    if (!isAuthenticatedUser()) {
+      requestLoginModal();
+      return;
+    }
+    setLinkBusy(true);
+    setLinkMessage("");
+    try {
+      const { data } = await apiLine.createBindCode();
+      setBindCode(data.code);
+      setLinkMessage(`${Math.round(data.expires_in / 60)} 分鐘內有效，只能用一次，請勿給別人`);
+    } catch (err) {
+      handleLinkError(err);
+    } finally {
+      setLinkBusy(false);
+    }
+  };
+
+  const handleUnlink = async () => {
+    if (!confirm("確定要解除 LINE 綁定嗎？解除後不會再收到持股通知。")) return;
+    setLinkBusy(true);
+    setLinkMessage("");
+    try {
+      await apiLine.unlink();
+      setLineLinked(false);
+      setBindCode("");
+    } catch (err) {
+      handleLinkError(err);
+    } finally {
+      setLinkBusy(false);
+    }
+  };
 
   const handleCopyCode = () => {
     if (navigator.clipboard && bindCode) {
@@ -531,11 +593,12 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
                   </span>
                 )}
                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center gap-1 font-mono">
-                  <CheckCircle2 size={11} /> 主動通報已連線
+                  <CheckCircle2 size={11} />{" "}
+                  {lineLinked ? "已綁定，只傳給您本人" : lineLinked === false ? "尚未綁定您的 LINE" : "登入後可綁定您的 LINE"}
                 </span>
               </div>
               <p className="text-xs text-secondary mt-1">
-                熊霸（V-Bear）主動通報：嚴格精選「當日熱門前 10 檔」與「個人庫存持股」最新行情及新聞推播至 LINE！
+                熊霸（V-Bear）主動通報：嚴格精選「當日熱門前 10 檔」與「個人庫存持股」最新行情及新聞，只傳到您自己綁定的 LINE。
               </p>
             </div>
           </div>
@@ -635,21 +698,57 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
           <div className="p-3.5 rounded-xl bg-[var(--bg-primary)] border border-[var(--border)] relative space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-mono font-bold text-emerald-400">Step 2. 傳送綁定代碼</span>
-              <span className="text-[10px] text-muted">連通自選股</span>
+              <span className="text-[10px] text-muted">只傳給您本人</span>
             </div>
             <p className="text-xs text-secondary">
-              在聊天室發送綁定代碼，系統將立即為您連通所有自選股雷達。
+              {lineLinked
+                ? "已綁定。持股通知只會傳到您的 LINE。"
+                : "登入後產生綁定碼，再到與官方帳號的一對一聊天室送出。"}
             </p>
-            <div className="flex items-center justify-between p-2 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border)] font-mono text-xs">
-              <span className="font-bold text-emerald-400">/bind {bindCode}</span>
-              <button
-                onClick={handleCopyCode}
-                className="text-secondary hover:text-primary transition-colors flex items-center gap-1 cursor-pointer"
-                title="點擊複製指令"
-              >
-                {copied ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
-              </button>
+            {bindCode && !lineLinked ? (
+              <div className="flex items-center justify-between p-2 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border)] font-mono text-xs">
+                <span className="font-bold text-emerald-400">/bind {bindCode}</span>
+                <button
+                  type="button"
+                  onClick={handleCopyCode}
+                  className="text-secondary hover:text-primary transition-colors flex items-center gap-1 cursor-pointer"
+                  title="點擊複製指令"
+                >
+                  {copied ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
+                </button>
+              </div>
+            ) : null}
+            <div className="flex items-center gap-2 flex-wrap">
+              {lineLinked ? (
+                <button
+                  type="button"
+                  onClick={handleUnlink}
+                  disabled={linkBusy}
+                  className="px-2.5 py-1 rounded-md border border-[var(--border)] text-secondary hover:text-primary text-[11px] font-bold cursor-pointer disabled:opacity-60"
+                >
+                  解除綁定
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleCreateBindCode}
+                  disabled={linkBusy}
+                  className="px-2.5 py-1 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/35 text-[11px] font-bold cursor-pointer disabled:opacity-60"
+                >
+                  {bindCode ? "重新產生" : "產生綁定碼"}
+                </button>
+              )}
+              {bindCode && !lineLinked ? (
+                <button
+                  type="button"
+                  onClick={refreshLineLink}
+                  className="px-2.5 py-1 rounded-md border border-[var(--border)] text-secondary hover:text-primary text-[11px] font-bold cursor-pointer"
+                >
+                  我已送出，重新整理狀態
+                </button>
+              ) : null}
             </div>
+            {linkMessage && <div className="text-[11px] text-secondary">{linkMessage}</div>}
           </div>
 
           {/* Step 3 */}

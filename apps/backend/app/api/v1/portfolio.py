@@ -1,13 +1,11 @@
-import hmac
 import uuid
 from datetime import datetime
-from typing import List, Optional
+from typing import List
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
 from app.api.v1.stocks import get_quote
-from app.core.auth import AuthUser, get_current_user, get_optional_user
-from app.core.config import get_settings
+from app.core.auth import AuthUser, get_current_user
 from app.core.deps import get_db
 from app.models.schemas import (
     PnLSummary,
@@ -21,36 +19,20 @@ from app.services import market_data
 router = APIRouter()
 
 
-def _is_valid_admin_key(x_admin_key: Optional[str]) -> bool:
-    expected = (get_settings().admin_api_key or "").strip()
-    provided = (x_admin_key or "").strip()
-    if not expected or not provided:
-        return False
-    return hmac.compare_digest(provided, expected)
+def _transactions_of(db, user_id: str):
+    return (
+        db.table("portfolio_transactions")
+        .select("*")
+        .eq("user_id", user_id)
+        .order("timestamp", desc=True)
+        .execute()
+        .data
+    )
 
 
-def _fetch_scoped_transactions(
-    db,
-    user: Optional[AuthUser],
-    x_admin_key: Optional[str],
-):
-    if user is not None:
-        rows = db.table("portfolio_transactions").select("*").eq("user_id", user.id).order("timestamp", desc=True).execute().data
-        if not rows and user.role == "admin":
-            rows = db.table("portfolio_transactions").select("*").eq("user_id", "public").order("timestamp", desc=True).execute().data
-        return rows
-    if _is_valid_admin_key(x_admin_key):
-        return db.table("portfolio_transactions").select("*").eq("user_id", "public").order("timestamp", desc=True).execute().data
-    return None
-
-
-@router.get("/holdings", response_model=List[PortfolioHolding])
-async def get_holdings(
-    user: Optional[AuthUser] = Depends(get_optional_user),
-    x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
-    db=Depends(get_db),
-):
-    rows = _fetch_scoped_transactions(db, user, x_admin_key)
+async def holdings_for_user(db, user_id: str) -> List[PortfolioHolding]:
+    """由單一帳號自己的交易紀錄計算目前持股"""
+    rows = _transactions_of(db, user_id)
     if not rows:
         return []
 
@@ -103,6 +85,11 @@ async def get_holdings(
     return holdings
 
 
+@router.get("/holdings", response_model=List[PortfolioHolding])
+async def get_holdings(user: AuthUser = Depends(get_current_user), db=Depends(get_db)):
+    return await holdings_for_user(db, user.id)
+
+
 @router.post("/transactions", response_model=PortfolioTransaction)
 async def record_transaction(
     tx: PortfolioTxCreate,
@@ -136,24 +123,13 @@ async def record_transaction(
 
 
 @router.get("/transactions", response_model=List[PortfolioTransaction])
-async def get_transactions(
-    user: Optional[AuthUser] = Depends(get_optional_user),
-    x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
-    db=Depends(get_db),
-):
-    rows = _fetch_scoped_transactions(db, user, x_admin_key)
-    if not rows:
-        return []
-    return [PortfolioTransaction(**t) for t in rows]
+async def get_transactions(user: AuthUser = Depends(get_current_user), db=Depends(get_db)):
+    return [PortfolioTransaction(**t) for t in _transactions_of(db, user.id)]
 
 
 @router.get("/summary", response_model=PnLSummary)
-async def get_summary(
-    user: Optional[AuthUser] = Depends(get_optional_user),
-    x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
-    db=Depends(get_db),
-):
-    holdings = await get_holdings(user=user, x_admin_key=x_admin_key, db=db)
+async def get_summary(user: AuthUser = Depends(get_current_user), db=Depends(get_db)):
+    holdings = await holdings_for_user(db, user.id)
 
     pnl_twd = sum(h.pnl for h in holdings if h.market == "TW")
     pnl_usd = sum(h.pnl for h in holdings if h.market == "US")

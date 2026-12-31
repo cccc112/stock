@@ -18,10 +18,7 @@ export interface IncomingHolding {
 
 const DEFAULT_BACKEND_URL = "https://stock-backend-lz9p.onrender.com";
 
-// 熱實例暫存：當前端同步過非空庫存時記錄，供背景 Cron 備援
-let lastKnownHoldingsCache: IncomingHolding[] = [];
-
-function getBackendApiBase(): string {
+export function getBackendApiBase(): string {
   const raw = (
     process.env.BACKEND_API_URL ||
     process.env.NEXT_PUBLIC_API_URL ||
@@ -31,12 +28,6 @@ function getBackendApiBase(): string {
     .replace(/\/+$/, "")
     .replace(/\/api\/v1$/, "");
   return `${raw}/api/v1`;
-}
-
-export function rememberSyncedHoldings(list: IncomingHolding[]) {
-  if (Array.isArray(list) && list.length > 0) {
-    lastKnownHoldingsCache = list.slice(0, 20);
-  }
 }
 
 function normalizeRaw(raw: Record<string, unknown>, defaultSource: string): IncomingHolding | null {
@@ -61,20 +52,17 @@ function normalizeRaw(raw: Record<string, unknown>, defaultSource: string): Inco
 }
 
 /**
- * 從後端 Postgres (Render FastAPI) 主動拉取真實庫存與模擬庫存
- * 解決 Vercel Cron (GET) 或瀏覽器逾時時收不到庫存的問題
+ * 以登入者自己的身分，從後端拉取他本人的真實庫存與模擬庫存；未帶身分時回傳空清單
  */
 export async function fetchHoldingsFromBackend(
   authHeader?: string | null,
   timeoutMs = 8000
 ): Promise<IncomingHolding[]> {
+  const authorization = (authHeader || "").trim();
+  if (!authorization) return [];
+
   const base = getBackendApiBase();
-  const headers: Record<string, string> = { Accept: "application/json" };
-  if (authHeader && authHeader.trim()) {
-    headers["Authorization"] = authHeader.trim();
-  } else if (process.env.ADMIN_API_KEY?.trim()) {
-    headers["X-Admin-Key"] = process.env.ADMIN_API_KEY.trim();
-  }
+  const headers: Record<string, string> = { Accept: "application/json", Authorization: authorization };
 
   const [realRes, simRes] = await Promise.allSettled([
     fetch(`${base}/portfolio/holdings`, {
@@ -115,9 +103,6 @@ export async function fetchHoldingsFromBackend(
     }
   }
 
-  if (out.length > 0) {
-    rememberSyncedHoldings(out);
-  }
   return out;
 }
 
@@ -142,15 +127,7 @@ export function mergeHoldingsSources(
   ingest(incoming, "real");
   ingest(backend, "real");
 
-  if (merged.size === 0 && lastKnownHoldingsCache.length > 0) {
-    ingest(lastKnownHoldingsCache, "real");
-  }
-
-  const list = Array.from(merged.values());
-  if (list.length > 0) {
-    rememberSyncedHoldings(list);
-  }
-  return list;
+  return Array.from(merged.values());
 }
 
 async function fetchYahooSingleQuote(symbol: string): Promise<{

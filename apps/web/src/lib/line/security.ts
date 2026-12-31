@@ -86,6 +86,9 @@ export async function verifyGoogleBearerToken(
   const token = authHeader.slice(7).trim();
   if (!token || token.length < 20) return null;
 
+  const expectedAud = (process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || "").trim();
+  if (!expectedAud) return null;
+
   const now = Date.now();
   const cached = GOOGLE_TOKEN_CACHE.get(token);
   if (cached && cached.expMs > now) {
@@ -104,9 +107,8 @@ export async function verifyGoogleBearerToken(
       const sub = String(data?.sub || "").trim();
       const email = String(data?.email || "").trim().toLowerCase();
       const emailVerified = data?.email_verified === true || data?.email_verified === "true";
-      const expectedAud = (process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || "").trim();
       if (!sub || !email || !emailVerified) return null;
-      if (expectedAud && String(data?.aud || "").trim() !== expectedAud) return null;
+      if (String(data?.aud || "").trim() !== expectedAud) return null;
 
       const tokenExpMs = Number(data?.exp || 0) * 1000;
       const cacheExp = Math.min(now + 5 * 60_000, tokenExpMs > now ? tokenExpMs : now + 5 * 60_000);
@@ -114,19 +116,23 @@ export async function verifyGoogleBearerToken(
       return { sub, email };
     }
 
-    // 2. Google OAuth2 Access Token (ya29...)：透過 Google userinfo 端點向官方核實有效性與身分
-    const userInfoRes = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
-      headers: { Authorization: `Bearer ${token}` },
+    // 2. Google OAuth2 Access Token (ya29...)：透過 Google tokeninfo 端點核實有效性、受眾與身分
+    const tokenInfoRes = await fetch("https://oauth2.googleapis.com/tokeninfo", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ access_token: token }).toString(),
       signal: AbortSignal.timeout(4000),
     });
-    if (!userInfoRes.ok) return null;
-    const info = await userInfoRes.json();
+    if (!tokenInfoRes.ok) return null;
+    const info = await tokenInfoRes.json();
+    if (String(info?.aud || "").trim() !== expectedAud) return null;
     const sub = String(info?.sub || "").trim();
     const email = String(info?.email || "").trim().toLowerCase();
     const emailVerified = info?.email_verified === true || info?.email_verified === "true";
     if (!sub || !email || !emailVerified) return null;
 
-    GOOGLE_TOKEN_CACHE.set(token, { sub, email, expMs: now + 5 * 60_000 });
+    const remainingMs = Math.max(0, Number(info?.expires_in) || 0) * 1000;
+    GOOGLE_TOKEN_CACHE.set(token, { sub, email, expMs: now + Math.min(5 * 60_000, remainingMs) });
     return { sub, email };
   } catch {
     return null;

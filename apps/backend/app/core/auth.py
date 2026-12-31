@@ -43,16 +43,33 @@ def _build_auth_user(sub: str, email: str, name: Optional[str], picture: Optiona
     )
 
 
+def _expected_client_id() -> str:
+    """本站的 Google OAuth Client ID；未設定時一律不接受登入（fail-closed）"""
+    client_id = (getattr(get_settings(), "google_client_id", "") or "").strip()
+    if not client_id:
+        logger.error("尚未設定 GOOGLE_CLIENT_ID，無法驗證 Google 登入")
+    return client_id
+
+
+def _is_verified(value) -> bool:
+    return value is True or str(value).lower() == "true"
+
+
 def _verify_google_access_token(token: str) -> Optional[AuthUser]:
+    client_id = _expected_client_id()
+    if not client_id:
+        return None
+
     now = time.time()
     cached = _ACCESS_TOKEN_CACHE.get(token)
     if cached and cached[1] > now:
         return cached[0]
 
     try:
-        resp = httpx.get(
-            "https://www.googleapis.com/oauth2/v3/userinfo",
-            headers={"Authorization": f"Bearer {token}"},
+        # tokeninfo 會回傳 aud：只接受由本站登入流程核發的 Token
+        resp = httpx.post(
+            "https://oauth2.googleapis.com/tokeninfo",
+            data={"access_token": token},
             timeout=4.0,
         )
         if resp.status_code != 200:
@@ -60,11 +77,16 @@ def _verify_google_access_token(token: str) -> Optional[AuthUser]:
         info = resp.json()
         sub = info.get("sub")
         email = info.get("email")
-        verified = info.get("email_verified") is True or str(info.get("email_verified")).lower() == "true"
-        if not sub or not email or not verified:
+        if str(info.get("aud") or "") != client_id:
+            return None
+        if not sub or not email or not _is_verified(info.get("email_verified")):
             return None
         user = _build_auth_user(str(sub), str(email), info.get("name"), info.get("picture"))
-        _ACCESS_TOKEN_CACHE[token] = (user, now + 300)
+        try:
+            remaining = max(0, int(info.get("expires_in") or 0))
+        except (TypeError, ValueError):
+            remaining = 0
+        _ACCESS_TOKEN_CACHE[token] = (user, now + min(300, remaining))
         return user
     except Exception as e:
         logger.debug("Google Access Token 驗證未通過: %s", e)
@@ -75,7 +97,8 @@ def verify_google_id_token(token: str) -> Optional[AuthUser]:
     """
     同時支援驗證：
     1. Google ID Token (JWT, 以 Google JWKS 非對稱簽章驗證)
-    2. Google OAuth2 Access Token (向 Google userinfo 端點核實)
+    2. Google OAuth2 Access Token (向 Google tokeninfo 端點核實)
+    兩者都必須是核發給本站 Client ID 的 Token。
     """
     if not token or not token.strip():
         return None
@@ -84,8 +107,9 @@ def verify_google_id_token(token: str) -> Optional[AuthUser]:
     if not clean.startswith("eyJ") or clean.count(".") != 2:
         return _verify_google_access_token(clean)
 
-    settings = get_settings()
-    audience = getattr(settings, "google_client_id", "") or None
+    audience = _expected_client_id()
+    if not audience:
+        return None
 
     try:
         # verify_oauth2_token 自動由 Google JWKS 獲取公鑰並校驗
@@ -98,7 +122,7 @@ def verify_google_id_token(token: str) -> Optional[AuthUser]:
 
         sub = idinfo.get("sub")
         email = idinfo.get("email")
-        if not sub or not email:
+        if not sub or not email or not _is_verified(idinfo.get("email_verified")):
             return None
 
         return _build_auth_user(str(sub), str(email), idinfo.get("name"), idinfo.get("picture"))

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { resolveChannelAccessToken } from "@/app/api/line/push/route";
+import { getOwnLineLink } from "@/lib/line/accountLink";
 import { authorizeLineDispatch } from "@/lib/line/security";
 import {
   createHoldingsOnlyFlexCard,
@@ -19,11 +20,27 @@ import { getRealtimeMarketRankings } from "@/lib/twRankings";
 
 export const dynamic = "force-dynamic";
 
-async function runAutoNotify(options?: {
+interface NotifyOptions {
+  /** 收件人的 LINE userId。有值＝只推給這個人，可以附上他本人的庫存；沒有值＝群發，只含公開行情 */
+  recipient?: string;
   holdingsInput?: IncomingHolding[];
   authHeader?: string | null;
   mode?: "hot10_and_holdings" | "holdings_only";
-}) {
+}
+
+function sendToLine(token: string, message: unknown, recipient?: string) {
+  const endpoint = recipient ? "push" : "broadcast";
+  return fetch(`https://api.line.me/v2/bot/message/${endpoint}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(recipient ? { to: recipient, messages: [message] } : { messages: [message] }),
+  });
+}
+
+async function runAutoNotify(options: NotifyOptions) {
   const tokenRes = await resolveChannelAccessToken();
   if (!tokenRes.token) {
     return NextResponse.json(
@@ -35,17 +52,20 @@ async function runAutoNotify(options?: {
     );
   }
 
-  const mode = options?.mode === "holdings_only" ? "holdings_only" : "hot10_and_holdings";
+  const recipient = options.recipient;
+  const mode = recipient && options.mode === "holdings_only" ? "holdings_only" : "hot10_and_holdings";
 
-  // 1. 永遠並行從後端 DB 拉取真實/模擬庫存，並與前端傳入庫存合併（徹底解決 Cron GET 或前端逾時遺漏庫存）
+  // 1. 庫存只在推給本人時才讀取；群發一律不帶任何人的庫存
   const [rankings, backendHoldings] = await Promise.all([
     mode === "holdings_only"
       ? Promise.resolve({ twse: [], tpex: [], date: "" })
       : getRealtimeMarketRankings({ limit: 10, sortBy: "volume" }),
-    fetchHoldingsFromBackend(options?.authHeader, 8000),
+    recipient ? fetchHoldingsFromBackend(options.authHeader, 8000) : Promise.resolve([]),
   ]);
 
-  const mergedRawHoldings = mergeHoldingsSources(options?.holdingsInput, backendHoldings);
+  const mergedRawHoldings = recipient
+    ? mergeHoldingsSources(options.holdingsInput, backendHoldings)
+    : [];
   const enrichedHoldings = await enrichHoldingsWithLivePrices(mergedRawHoldings);
 
   const phase = getTwMarketPhase();
@@ -62,21 +82,14 @@ async function runAutoNotify(options?: {
       holdingNews,
     });
 
-    const lineRes = await fetch("https://api.line.me/v2/bot/message/broadcast", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${tokenRes.token}`,
-      },
-      body: JSON.stringify({ messages: [flexMsg] }),
-    });
+    const lineRes = await sendToLine(tokenRes.token, flexMsg, recipient);
 
     if (!lineRes.ok) {
       const errData = await lineRes.json().catch(() => ({}));
       return NextResponse.json(
         {
           success: false,
-          error: errData.message || `LINE Broadcast 失敗 (${lineRes.status})`,
+          error: errData.message || `LINE 發送失敗 (${lineRes.status})`,
         },
         { status: lineRes.status }
       );
@@ -156,21 +169,14 @@ async function runAutoNotify(options?: {
     holdingNews,
   });
 
-  const lineRes = await fetch("https://api.line.me/v2/bot/message/broadcast", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${tokenRes.token}`,
-    },
-    body: JSON.stringify({ messages: [flexMsg] }),
-  });
+  const lineRes = await sendToLine(tokenRes.token, flexMsg, recipient);
 
   if (!lineRes.ok) {
     const errData = await lineRes.json().catch(() => ({}));
     return NextResponse.json(
       {
         success: false,
-        error: errData.message || `LINE Broadcast 失敗 (${lineRes.status})`,
+        error: errData.message || `LINE 發送失敗 (${lineRes.status})`,
       },
       { status: lineRes.status }
     );
@@ -178,7 +184,9 @@ async function runAutoNotify(options?: {
 
   const top1 = hotTop10[0];
   const firstHolding = enrichedHoldings[0];
-  const triggerName = `當日熱門10檔 + 庫存(${enrichedHoldings.length}檔)消息`;
+  const triggerName = recipient
+    ? `當日熱門10檔 + 庫存(${enrichedHoldings.length}檔)消息`
+    : "當日熱門10檔消息";
 
   return NextResponse.json({
     success: true,
@@ -218,12 +226,8 @@ export async function GET(req: NextRequest) {
       { status: auth.status }
     );
   }
-  const modeParam = req.nextUrl.searchParams.get("mode");
-  const mode = modeParam === "holdings_only" ? "holdings_only" : "hot10_and_holdings";
-  return runAutoNotify({
-    authHeader: req.headers.get("authorization"),
-    mode,
-  });
+  // 系統排程沒有登入者：只群發公開的熱門行情
+  return runAutoNotify({});
 }
 
 export async function POST(req: NextRequest) {
@@ -234,12 +238,30 @@ export async function POST(req: NextRequest) {
       { status: auth.status }
     );
   }
+  if (auth.actor === "server") {
+    return runAutoNotify({});
+  }
+
+  const authHeader = req.headers.get("authorization");
+  const link = await getOwnLineLink(authHeader);
+  if (link.status === "unavailable") {
+    return NextResponse.json(
+      { success: false, code: "LINK_UNAVAILABLE", error: "目前無法確認您的 LINE 綁定狀態，請稍後再試" },
+      { status: 503 }
+    );
+  }
+  if (link.status === "not_linked") {
+    return NextResponse.json(
+      { success: false, code: "LINE_NOT_LINKED", error: "請先到「智慧警報」頁綁定您的 LINE，通知只會傳給您本人" },
+      { status: 409 }
+    );
+  }
+
   const body = await req.json().catch(() => ({}));
-  const holdings = Array.isArray(body?.holdings) ? body.holdings : [];
-  const mode = body?.mode === "holdings_only" ? "holdings_only" : "hot10_and_holdings";
   return runAutoNotify({
-    holdingsInput: holdings,
-    authHeader: req.headers.get("authorization"),
-    mode,
+    recipient: link.lineUserId,
+    holdingsInput: Array.isArray(body?.holdings) ? body.holdings : [],
+    authHeader,
+    mode: body?.mode === "holdings_only" ? "holdings_only" : "hot10_and_holdings",
   });
 }

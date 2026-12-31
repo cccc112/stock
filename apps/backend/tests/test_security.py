@@ -264,22 +264,19 @@ class SecurityHardeningTests(unittest.TestCase):
         finally:
             billing.get_settings = orig_get_settings
 
-    def test_portfolio_auth_and_tenant_scoping(self):
-        portfolio_src = (BACKEND_ROOT / "app" / "api" / "v1" / "portfolio.py").read_text(encoding="utf-8")
-        tree = ast.parse(portfolio_src)
-        fn_map = {node.name: node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
-
-        # record_transaction & delete_holding must depend on get_current_user
-        for mut_fn in ("record_transaction", "delete_holding"):
-            fn_src = ast.get_source_segment(portfolio_src, fn_map[mut_fn])
-            self.assertIn("get_current_user", fn_src, f"{mut_fn} must require get_current_user")
-
-        del_src = ast.get_source_segment(portfolio_src, fn_map["delete_holding"])
-        self.assertIn('.eq("user_id", user.id)', del_src, "delete_holding must scope delete by user_id")
-
-        port_mod = importlib.import_module("app.api.v1.portfolio")
-        self.assertIsNone(port_mod._fetch_scoped_transactions(None, None, None))
-        self.assertFalse(port_mod._is_valid_admin_key("wrong"))
+    def test_every_personal_endpoint_requires_login(self):
+        for name in ("portfolio.py", "simulator.py"):
+            src = (BACKEND_ROOT / "app" / "api" / "v1" / name).read_text(encoding="utf-8")
+            routes = 0
+            for node in ast.parse(src).body:
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                if not any("router." in ast.unparse(d) for d in node.decorator_list):
+                    continue
+                routes += 1
+                defaults = [ast.unparse(d) for d in node.args.defaults]
+                self.assertIn("Depends(get_current_user)", defaults, f"{name}:{node.name} must require login")
+            self.assertGreaterEqual(routes, 5)
 
     def test_revenuecat_iap_webhook_auth_idempotency_and_refund(self):
         billing = importlib.import_module("app.api.v1.billing")

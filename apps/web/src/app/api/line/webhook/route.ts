@@ -6,9 +6,9 @@ import {
   createRadarAlertFlexCard,
   createHoldingsOnlyFlexCard,
 } from "@/lib/line/flexCards";
+import { fetchHoldingsByLineUser, redeemBindCode } from "@/lib/line/accountLink";
 import {
   enrichHoldingsWithLivePrices,
-  fetchHoldingsFromBackend,
   fetchHoldingsNews,
   mergeHoldingsSources,
 } from "@/lib/line/holdingsFeed";
@@ -263,27 +263,51 @@ export async function POST(req: NextRequest) {
       // 2. 收到文字訊息 (Message)
       if (ev.type === "message" && ev.message?.type === "text") {
         const userText = String(ev.message.text || "").trim().toUpperCase();
+        // 綁定與庫存都屬於個人資料：只在一對一聊天室處理，群組裡不回覆內容
+        const isPrivateChat = ev.source?.type === "user" && Boolean(lineUserId);
 
-        // A. 輸入綁定碼指令: /BIND <code> 或 6 位數字
-        if (userText.startsWith("/BIND") || /^[Vv]?\d{6}$/.test(userText)) {
-          const code = userText.replace(/^\/BIND\s*/, "");
-          await replyLineMessage(replyToken, [
-            {
-              type: "text",
-              text: `【綁定成功】\n您的 LINE 帳號已完成 OmniTick 網頁戰情室連動（綁定碼：${code}）。\n${
+        // A. 輸入綁定碼指令: /BIND <網站產生的一次性綁定碼>
+        if (userText.startsWith("/BIND")) {
+          const code = userText.replace(/^\/BIND\s*/, "").trim();
+          let text = "請在與官方帳號的一對一聊天室輸入綁定碼。";
+          if (isPrivateChat) {
+            const result = /^[A-Z0-9]{8}$/.test(code)
+              ? await redeemBindCode(code, lineUserId)
+              : { linked: false };
+            if (result === null) {
+              text = "【綁定未完成】\n系統暫時忙碌，請稍後再試一次。";
+            } else if (result.linked) {
+              text = `【綁定成功】\n這個 LINE 已連結到您的 OmniTick 帳號，持股通知只會傳到這裡。\n${
                 BILLING_ENABLED
                   ? "已為您啟動 14 天 Pro 盤中量化雷達即時推播權限！"
                   : "盤中量化雷達即時推播已啟用，全功能免費開放。"
-              }`,
-            },
-          ]);
+              }`;
+            } else {
+              text =
+                "【綁定失敗】\n綁定碼不正確或已過期。請登入網站，在「智慧警報」頁重新產生綁定碼後再試一次。";
+            }
+          }
+          await replyLineMessage(replyToken, [{ type: "text", text }]);
           continue;
         }
 
         // A2. 查詢庫存持股即時消息 (輸入：庫存 / 持股 / 投資組合 / PORTFOLIO / HOLDINGS)
         if (/^(\/?(庫存|我的庫存|持股|我的持股|投資組合|PORTFOLIO|HOLDINGS))$/.test(userText)) {
-          const backendHoldings = await fetchHoldingsFromBackend(null, 7000);
-          const merged = mergeHoldingsSources([], backendHoldings);
+          const own = isPrivateChat ? await fetchHoldingsByLineUser(lineUserId) : null;
+          if (!own?.linked) {
+            await replyLineMessage(replyToken, [
+              {
+                type: "text",
+                text: !isPrivateChat
+                  ? "庫存屬於個人資料，請在與官方帳號的一對一聊天室查詢。"
+                  : own
+                  ? "這個 LINE 還沒有連結網站帳號。請登入網站，在「智慧警報」頁產生綁定碼，再到這裡輸入「/bind 綁定碼」。"
+                  : "目前無法讀取庫存，請稍後再試。",
+              },
+            ]);
+            continue;
+          }
+          const merged = mergeHoldingsSources([], own.holdings);
           const enriched = await enrichHoldingsWithLivePrices(merged);
           const holdingNews = await fetchHoldingsNews(enriched, 4);
           const phase = getTwMarketPhase();
@@ -331,7 +355,7 @@ export async function POST(req: NextRequest) {
         await replyLineMessage(replyToken, [
           {
             type: "text",
-            text: `【OmniTick 奧米全時智投】\n\n您可直接在此聊天室輸入：\n1. 輸入「庫存」或「持股」：立即查看您的庫存損益與相關財經快訊\n2. 股票或 ETF 代碼（輸入「2330」或「0050」秒查即時行情與籌碼）\n3. 輸入「/bind 您的6位驗證碼」完成網頁戰情室綁定\n\n查看完整即時雷達戰情室：\nhttps://stock-green-ten.vercel.app/alerts`,
+            text: `【OmniTick 奧米全時智投】\n\n您可直接在此聊天室輸入：\n1. 輸入「庫存」或「持股」：查看您自己的庫存損益與相關財經快訊（需先綁定）\n2. 股票或 ETF 代碼（輸入「2330」或「0050」秒查即時行情與籌碼）\n3. 輸入「/bind 網站產生的綁定碼」完成網頁戰情室綁定\n\n查看完整即時雷達戰情室：\nhttps://stock-green-ten.vercel.app/alerts`,
           },
         ]);
       }

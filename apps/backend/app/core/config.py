@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     google_client_id: str = ""
     admin_email: str = ""
 
+    # LINE 帳號連結：網站伺服器與後端共用的密鑰（兩邊需相同；未設定時連結功能停用）
+    line_link_secret: str = ""
+
     # FinMind
     finmind_api_key: str = ""
 

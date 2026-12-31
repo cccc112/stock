@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from app.services.cache import cache_service
 from app.core.config import get_settings
 from app.core.rate_limit import RateLimitMiddleware
-from app.api.v1 import stocks, watchlist, portfolio, quant, alerts, ai, simulator, market, institutions, research, billing
+from app.api.v1 import stocks, watchlist, portfolio, quant, alerts, ai, simulator, market, institutions, research, billing, line
 
 # Initialize application state
 class ConnectionManager:
@@ -120,7 +120,7 @@ async def add_security_headers(request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     path = request.url.path or ""
-    if path.startswith("/api/v1/billing") or path.startswith("/api/v1/portfolio"):
+    if path.startswith(("/api/v1/billing", "/api/v1/portfolio", "/api/v1/simulator", "/api/v1/line")):
         response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -152,6 +152,7 @@ app.include_router(market.router, prefix="/api/v1/market", tags=["market"])
 app.include_router(institutions.router, prefix="/api/v1/institutions", tags=["Institutions"])
 app.include_router(research.router, prefix="/api/v1/research", tags=["research"])
 app.include_router(billing.router, prefix="/api/v1/billing", tags=["billing"])
+app.include_router(line.router, prefix="/api/v1/line", tags=["line"])
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):

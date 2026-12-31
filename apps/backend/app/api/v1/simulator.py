@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 
+from app.core.auth import AuthUser, get_current_user
 from app.core.deps import get_db
 from app.models.schemas import SimPortfolio, SimPortfolioCreate, SimTradeRequest, SimTransaction
 from app.services import market_data
@@ -58,26 +59,40 @@ async def _portfolio_view(db, row: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-@router.get("/portfolios")
-async def get_portfolios(db=Depends(get_db)):
-    rows = db.table("sim_portfolios").select("*").order("created_at", desc=False).execute().data
+def own_portfolio(db, portfolio_id: str, user_id: str) -> Dict[str, Any]:
+    """取得屬於該帳號的組合；不存在或屬於別人時一律回 404，不透露差別"""
+    rows = db.table("sim_portfolios").select("*").eq("id", portfolio_id).eq("user_id", user_id).execute().data
+    if not rows:
+        raise HTTPException(status_code=404, detail="Portfolio not found")
+    return rows[0]
+
+
+async def portfolios_for_user(db, user_id: str) -> List[Dict[str, Any]]:
+    rows = db.table("sim_portfolios").select("*").eq("user_id", user_id).order("created_at", desc=False).execute().data
     return [await _portfolio_view(db, r) for r in rows]
 
 
+@router.get("/portfolios")
+async def get_portfolios(user: AuthUser = Depends(get_current_user), db=Depends(get_db)):
+    return await portfolios_for_user(db, user.id)
+
+
 @router.post("/portfolios")
-async def create_portfolio(body: SimPortfolioCreate, db=Depends(get_db)):
+async def create_portfolio(
+    body: SimPortfolioCreate, user: AuthUser = Depends(get_current_user), db=Depends(get_db)
+):
     if not body.name.strip():
         raise HTTPException(status_code=400, detail="請輸入投資組合名稱")
     if body.initial_cash <= 0:
         raise HTTPException(status_code=400, detail="初始資金必須大於 0")
     res = db.table("sim_portfolios").insert({
-        "id": str(uuid.uuid4()), "name": body.name.strip(), "cash_balance": body.initial_cash,
+        "id": str(uuid.uuid4()), "user_id": user.id, "name": body.name.strip(), "cash_balance": body.initial_cash,
         "created_at": datetime.utcnow().isoformat(),
     }).execute()
     return await _portfolio_view(db, res.data[0])
 
 
-async def _do_trade(db, portfolio_id: str, req: SimTradeRequest) -> SimTransaction:
+async def _do_trade(db, portfolio_id: str, req: SimTradeRequest, user_id: str) -> SimTransaction:
     side = req.type or req.action
     if side is None:
         raise HTTPException(status_code=400, detail="請指定買進或賣出")
@@ -85,10 +100,7 @@ async def _do_trade(db, portfolio_id: str, req: SimTradeRequest) -> SimTransacti
     if req.shares <= 0:
         raise HTTPException(status_code=400, detail="數量必須大於 0")
 
-    res = db.table("sim_portfolios").select("*").eq("id", portfolio_id).execute()
-    if not res.data:
-        raise HTTPException(status_code=404, detail="Portfolio not found")
-    cash = float(res.data[0]["cash_balance"])
+    cash = float(own_portfolio(db, portfolio_id, user_id)["cash_balance"])
 
     price = req.price
     if not price:  # 價格留空 = 以市價成交
@@ -109,7 +121,7 @@ async def _do_trade(db, portfolio_id: str, req: SimTradeRequest) -> SimTransacti
             raise HTTPException(status_code=400, detail=f"持股不足：目前持有 {held:g}，欲賣出 {req.shares:g}")
 
     db.table("sim_portfolios").update({"cash_balance": cash - total if side_v == "BUY" else cash + total}) \
-        .eq("id", portfolio_id).execute()
+        .eq("id", portfolio_id).eq("user_id", user_id).execute()
     res_tx = db.table("sim_transactions").insert({
         "id": str(uuid.uuid4()), "portfolio_id": portfolio_id, "symbol": req.symbol, "type": side_v,
         "price": price, "shares": req.shares, "reason": req.reason,
@@ -119,26 +131,32 @@ async def _do_trade(db, portfolio_id: str, req: SimTradeRequest) -> SimTransacti
 
 
 @router.post("/trade", response_model=SimTransaction)
-async def execute_trade_body(req: SimTradeRequest, db=Depends(get_db)):
+async def execute_trade_body(
+    req: SimTradeRequest, user: AuthUser = Depends(get_current_user), db=Depends(get_db)
+):
     """前端使用：portfolio_id 放在內容裡"""
     if not req.portfolio_id:
         raise HTTPException(status_code=400, detail="缺少 portfolio_id")
-    return await _do_trade(db, req.portfolio_id, req)
+    return await _do_trade(db, req.portfolio_id, req, user.id)
 
 
 @router.post("/{portfolio_id}/trade", response_model=SimTransaction)
-async def execute_trade(portfolio_id: str, req: SimTradeRequest, db=Depends(get_db)):
-    return await _do_trade(db, portfolio_id, req)
+async def execute_trade(
+    portfolio_id: str, req: SimTradeRequest, user: AuthUser = Depends(get_current_user), db=Depends(get_db)
+):
+    return await _do_trade(db, portfolio_id, req, user.id)
 
 
 @router.get("/{portfolio_id}/transactions", response_model=List[SimTransaction])
-async def get_transactions(portfolio_id: str, db=Depends(get_db)):
+async def get_transactions(portfolio_id: str, user: AuthUser = Depends(get_current_user), db=Depends(get_db)):
+    own_portfolio(db, portfolio_id, user.id)
     res = db.table("sim_transactions").select("*").eq("portfolio_id", portfolio_id).order("timestamp", desc=True).execute()
     return [SimTransaction(**t) for t in res.data]
 
 
 @router.get("/{portfolio_id}/performance")
-async def get_performance(portfolio_id: str, db=Depends(get_db)):
+async def get_performance(portfolio_id: str, user: AuthUser = Depends(get_current_user), db=Depends(get_db)):
+    own_portfolio(db, portfolio_id, user.id)
     res = db.table("sim_transactions").select("*").eq("portfolio_id", portfolio_id).execute()
     txs = res.data
 
@@ -170,17 +188,21 @@ async def get_performance(portfolio_id: str, db=Depends(get_db)):
 
 
 @router.post("/{portfolio_id}/review")
-async def request_review(portfolio_id: str, db=Depends(get_db), authorization: Optional[str] = Header(None)):
-    port_res = db.table("sim_portfolios").select("*").eq("id", portfolio_id).execute()
-    if not port_res.data:
-        raise HTTPException(status_code=404, detail="Portfolio not found")
+async def request_review(
+    portfolio_id: str,
+    user: AuthUser = Depends(get_current_user),
+    db=Depends(get_db),
+    x_gemini_key: Optional[str] = Header(default=None, alias="X-Gemini-Key"),
+):
+    portfolio = own_portfolio(db, portfolio_id, user.id)
     tx_res = db.table("sim_transactions").select("*").eq("portfolio_id", portfolio_id).execute()
     if not tx_res.data:
         raise HTTPException(status_code=400, detail="這個組合還沒有任何交易，無法覆盤")
 
-    api_key = authorization.replace("Bearer ", "") if authorization and authorization.startswith("Bearer ") else None
+    # Authorization 是登入身分；使用者自己的 Gemini Key 由 X-Gemini-Key 帶入
+    api_key = (x_gemini_key or "").strip() or None
     try:
-        review_text = await gemini_service.review_trades(tx_res.data, port_res.data[0], api_key=api_key)
+        review_text = await gemini_service.review_trades(tx_res.data, portfolio, api_key=api_key)
     except ValueError as e:  # 沒有 API Key
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -189,10 +211,8 @@ async def request_review(portfolio_id: str, db=Depends(get_db), authorization: O
 
 
 @router.put("/{portfolio_id}/toggle_ai", response_model=SimPortfolio)
-async def toggle_ai_auto_trade(portfolio_id: str, db=Depends(get_db)):
-    res = db.table("sim_portfolios").select("is_ai_auto_trade").eq("id", portfolio_id).execute()
-    if not res.data:
-        raise HTTPException(status_code=404, detail="Portfolio not found")
-    current_status = res.data[0].get("is_ai_auto_trade", False)
-    res = db.table("sim_portfolios").update({"is_ai_auto_trade": not current_status}).eq("id", portfolio_id).execute()
+async def toggle_ai_auto_trade(portfolio_id: str, user: AuthUser = Depends(get_current_user), db=Depends(get_db)):
+    current_status = own_portfolio(db, portfolio_id, user.id).get("is_ai_auto_trade", False)
+    res = db.table("sim_portfolios").update({"is_ai_auto_trade": not current_status}) \
+        .eq("id", portfolio_id).eq("user_id", user.id).execute()
     return SimPortfolio(**res.data[0])

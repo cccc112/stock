@@ -94,6 +94,24 @@ function testSecurityHelpersDirectly() {
   assert.equal(crypto.timingSafeEqual(a, c), false);
 }
 
+function testHoldingsGoOnlyToTheirOwner() {
+  const autoSrc = readWeb("src/app/api/line/auto-notify/route.ts");
+  assert.ok(autoSrc.includes("getOwnLineLink"), "auto-notify must look up the caller's own LINE link");
+  assert.match(autoSrc, /recipient\s*\?\s*fetchHoldingsFromBackend/, "holdings may be read only for a single recipient");
+  assert.ok(!autoSrc.includes("message/broadcast"), "auto-notify must send through sendToLine");
+
+  const pushSrc = readWeb("src/app/api/line/push/route.ts");
+  assert.ok(pushSrc.includes("getOwnLineLink"), "push must resolve the caller's own LINE link");
+
+  const webhookSrc = readWeb("src/app/api/line/webhook/route.ts");
+  assert.ok(webhookSrc.includes('ev.source?.type === "user"'), "personal data only in one-to-one chats");
+  assert.ok(webhookSrc.includes("fetchHoldingsByLineUser(lineUserId)"), "holdings lookup must be per LINE user");
+  assert.ok(!webhookSrc.includes("fetchHoldingsFromBackend"), "webhook must not read holdings without an owner");
+
+  const feedSrc = readWeb("src/lib/line/holdingsFeed.ts");
+  assert.ok(!feedSrc.includes("lastKnownHoldingsCache"), "holdings must not be cached across users");
+}
+
 function testBillingDisabledByDefault() {
   const flagSrc = readWeb("src/lib/billingFlag.ts");
   assert.match(
@@ -120,6 +138,7 @@ testNextConfigHeaders();
 testBillingDisabledByDefault();
 testLineWebhookFailClosed();
 testLinePushAndAutoNotifyHardened();
+testHoldingsGoOnlyToTheirOwner();
 testVipSpoofingRemoved();
 testSecurityHelpersDirectly();
 
