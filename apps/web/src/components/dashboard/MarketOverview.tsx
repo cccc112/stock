@@ -8,6 +8,7 @@ import { apiStocks } from "@/lib/api";
 import AnimatedPrice from "@/components/ui/AnimatedPrice";
 import { getCurrentUserNamespace } from "@/hooks/useAuth";
 import { isTwMarketTradingHours, isUsMarketTradingHours } from "@/lib/marketHours";
+import { POLL_MS, startVisiblePolling } from "@/lib/visiblePolling";
 import {
   Plus,
   Settings2,
@@ -210,11 +211,13 @@ export default function MarketOverview() {
   useEffect(() => {
     if (!initialized) return;
     fetchQuotesForCards(cards);
-    const pollMs = isTwMarketTradingHours(true) || isUsMarketTradingHours() ? 5000 : 30000;
-    const timer = setInterval(() => {
-      fetchQuotesForCards(cards);
-    }, pollMs);
-    return () => clearInterval(timer);
+    return startVisiblePolling(
+      () => fetchQuotesForCards(cards),
+      () =>
+        isTwMarketTradingHours(true) || isUsMarketTradingHours()
+          ? POLL_MS.OVERVIEW_CARDS
+          : POLL_MS.MARKET_CLOSED
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialized, symbolsSignature, fetchQuotesForCards]);
 
@@ -299,7 +302,7 @@ export default function MarketOverview() {
             <span>首頁自訂核心看盤卡片 ({cards.length} 檔)</span>
           </span>
           <span className="text-[11px] text-muted hidden sm:inline">
-            · 盤中每 5 秒自動刷新即時報價
+            · 盤中每 15 秒自動刷新即時報價
           </span>
         </div>
 

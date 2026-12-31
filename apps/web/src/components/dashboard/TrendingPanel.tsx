@@ -7,6 +7,7 @@ import { formatNumber, getChangeColorClass } from "@/lib/utils";
 import { useRouter } from "next/navigation";
 import { apiMarket } from "@/lib/api";
 import { isTwMarketTradingHours } from "@/lib/marketHours";
+import { POLL_MS, startVisiblePolling } from "@/lib/visiblePolling";
 import { Term } from "@/components/ui/TermTooltip";
 import { RefreshCw, Flame, ArrowUpRight, DollarSign, PauseCircle } from "lucide-react";
 import AnimatedPrice from "@/components/ui/AnimatedPrice";
@@ -114,9 +115,8 @@ export default function TrendingPanel() {
   useEffect(() => {
     fetchRankings();
     if (!isTrading) return;
-    // 盤中時段每 3.5 秒即時刷新最新成交量價與排行
-    const interval = setInterval(() => fetchRankings(false), 3500);
-    return () => clearInterval(interval);
+    // 盤中時段每 15 秒刷新最新成交量價與排行，分頁在背景時停止
+    return startVisiblePolling(() => fetchRankings(false), POLL_MS.RANKINGS);
   }, [fetchRankings, isTrading]);
 
   const list = useMemo(() => {

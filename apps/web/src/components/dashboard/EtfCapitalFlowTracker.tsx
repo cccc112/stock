@@ -26,6 +26,8 @@ import {
   CheckCircle2,
 } from "lucide-react";
 import { apiStocks, apiMarket, apiInstitutions } from "@/lib/api";
+import { isTwMarketTradingHours, isUsMarketTradingHours } from "@/lib/marketHours";
+import { POLL_MS, startVisiblePolling } from "@/lib/visiblePolling";
 import { ETF_CATALOG, resolveETFProfile } from "@/lib/etfCatalog";
 import { REAL_STOCK_INSTITUTIONAL_MAP } from "@/lib/realInstitutionalSnapshot";
 import { EtfResonanceBoard } from "./EtfResonanceBoard";
@@ -864,8 +866,9 @@ export default function EtfCapitalFlowTracker({
 
   useEffect(() => {
     fetchTopQuotes();
-    const interval = setInterval(fetchTopQuotes, 30000);
-    return () => clearInterval(interval);
+    return startVisiblePolling(fetchTopQuotes, () =>
+      isTwMarketTradingHours(true) || isUsMarketTradingHours() ? POLL_MS.ETF : POLL_MS.MARKET_CLOSED
+    );
   }, []);
 
   // 當選取任一 ETF 時，動態載入其完整成分股與即時撮合行情

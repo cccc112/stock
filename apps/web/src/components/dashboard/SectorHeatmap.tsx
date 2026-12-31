@@ -4,6 +4,8 @@ import { useEffect, useState, useMemo } from "react";
 import Link from "next/link";
 import Card from "@/components/ui/Card";
 import { apiMarket } from "@/lib/api";
+import { isTwMarketTradingHours } from "@/lib/marketHours";
+import { POLL_MS, startVisiblePolling } from "@/lib/visiblePolling";
 import { formatNumber } from "@/lib/utils";
 import { Flame, LayoutGrid, RefreshCw } from "lucide-react";
 
@@ -92,8 +94,10 @@ export default function SectorHeatmap() {
 
   useEffect(() => {
     loadLiveFlow();
-    const timer = setInterval(() => loadLiveFlow(false), 6000);
-    return () => clearInterval(timer);
+    return startVisiblePolling(
+      () => loadLiveFlow(false),
+      () => (isTwMarketTradingHours(true) ? POLL_MS.HEATMAP : POLL_MS.MARKET_CLOSED)
+    );
   }, []);
 
   const filtered = useMemo(() => {
