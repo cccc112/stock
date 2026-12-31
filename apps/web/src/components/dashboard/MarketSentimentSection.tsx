@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { getAuthHeaders } from "@/hooks/useAuth";
+import { startVisiblePolling } from "@/lib/visiblePolling";
 import Card from "@/components/ui/Card";
 import Button from "@/components/ui/Button";
 import {
@@ -30,7 +31,6 @@ export default function MarketSentimentSection() {
 
   const fetchSentiment = useCallback(async (refresh = false) => {
     if (refresh) setIsRefreshing(true);
-    else if (!data) setLoading(true);
 
     try {
       const url = `/api/market-sentiment${refresh ? "?refresh=true" : ""}`;
@@ -49,13 +49,12 @@ export default function MarketSentimentSection() {
       setLoading(false);
       setIsRefreshing(false);
     }
-  }, [data]);
+  }, []);
 
   useEffect(() => {
     fetchSentiment();
-    // 每 2 分鐘自動背景更新
-    const timer = setInterval(() => fetchSentiment(true), 120000);
-    return () => clearInterval(timer);
+    // 每 2 分鐘自動更新，分頁在背景時停止
+    return startVisiblePolling(() => fetchSentiment(true), 120000);
   }, [fetchSentiment]);
 
   const score = data?.overallScore ?? 50;

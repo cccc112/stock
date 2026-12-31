@@ -20,6 +20,8 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import { apiStocks } from "@/lib/api";
+import { isTwMarketTradingHours } from "@/lib/marketHours";
+import { POLL_MS, startVisiblePolling } from "@/lib/visiblePolling";
 import {
   isSymbolInWatchlist,
   addSymbolToWatchlist,
@@ -654,8 +656,11 @@ export default function LowPricePotentialScreener() {
 
   useEffect(() => {
     fetchLiveQuotes();
-    const timer = setInterval(fetchLiveQuotes, 20000); // 每 20 秒自動同步最新盤中撮合價
-    return () => clearInterval(timer);
+    // 盤中每 30 秒同步報價，休市時每 60 秒，分頁在背景時停止
+    return startVisiblePolling(
+      fetchLiveQuotes,
+      () => (isTwMarketTradingHours(true) ? POLL_MS.SCREENER : POLL_MS.MARKET_CLOSED)
+    );
   }, []);
 
   // 結合最新即時報價與過濾計算

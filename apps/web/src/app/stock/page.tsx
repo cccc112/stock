@@ -8,6 +8,7 @@ import Link from "next/link";
 import { Search } from "lucide-react";
 import { apiStocks, apiMarket } from "@/lib/api";
 import { isTwMarketTradingHours } from "@/lib/marketHours";
+import { POLL_MS, startVisiblePolling } from "@/lib/visiblePolling";
 import { formatNumber, formatVolume } from "@/lib/utils";
 
 interface RankedItem {
@@ -82,8 +83,8 @@ export default function StockIndexPage() {
     };
 
     loadRankings();
-    const timer = isTwMarketTradingHours(true)
-      ? setInterval(() => {
+    const stopPolling = isTwMarketTradingHours(true)
+      ? startVisiblePolling(() => {
           apiMarket
             .getRankings(6, rankSort)
             .then((res) => {
@@ -97,12 +98,12 @@ export default function StockIndexPage() {
               if (res.data.date) setRankDate(res.data.date);
             })
             .catch(() => null);
-        }, 5000)
+        }, POLL_MS.RANKINGS)
       : null;
 
     return () => {
       alive = false;
-      if (timer) clearInterval(timer);
+      stopPolling?.();
     };
   }, [rankSort]);
 

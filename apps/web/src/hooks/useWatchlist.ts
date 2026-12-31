@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { apiStocks } from "@/lib/api";
+import { POLL_MS, pollMsForSymbols, startVisiblePolling } from "@/lib/visiblePolling";
 import { getCurrentUserNamespace, isAuthenticatedUser, requestLoginModal } from "@/hooks/useAuth";
 
 export interface WatchlistStock {
@@ -245,8 +246,11 @@ export function useWatchlist() {
   useEffect(() => {
     fetchWatchlist(true);
 
-    // 盤中 2.5 秒極速無縫更新最新自選股撮合價
-    const timer = setInterval(() => fetchWatchlist(false), 2500);
+    // 盤中每 15 秒更新自選股報價，全部休市時每 60 秒，分頁在背景時停止
+    const stopPolling = startVisiblePolling(
+      () => fetchWatchlist(false),
+      () => pollMsForSymbols(getStoredWatchlistRecords().map((r) => r.symbol), POLL_MS.WATCHLIST)
+    );
 
     const handleUpdate = () => {
       fetchWatchlist(false);
@@ -256,7 +260,7 @@ export function useWatchlist() {
     window.addEventListener("stock_auth_changed", handleUpdate);
 
     return () => {
-      clearInterval(timer);
+      stopPolling();
       window.removeEventListener("watchlist_changed", handleUpdate);
       window.removeEventListener("stock_auth_changed", handleUpdate);
     };

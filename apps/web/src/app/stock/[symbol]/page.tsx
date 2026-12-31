@@ -9,6 +9,7 @@ import Button from "@/components/ui/Button";
 import { formatNumber, formatVolume, getChangeColorClass } from "@/lib/utils";
 import { Sparkles, Plus, Check, Layers, RefreshCw } from "lucide-react";
 import { apiStocks, apiResearch } from "@/lib/api";
+import { POLL_MS, pollMsForSymbols, startVisiblePolling } from "@/lib/visiblePolling";
 import { fetchOrBuildDeepReport } from "@/lib/clientDeepReport";
 import QuantDashboard from "@/components/dashboard/QuantDashboard";
 import NewsSection from "@/components/dashboard/NewsSection";
@@ -123,12 +124,15 @@ export default function StockDetailPage({ params }: { params: Promise<{ symbol: 
       .then((resData) => setDeepSummary(resData))
       .catch(() => {});
 
-    // 盤中 3 秒自動無縫更新最新撮合價
-    const timer = setInterval(() => fetchQuote(), 3000);
+    // 盤中每 10 秒更新報價，休市時每 60 秒，分頁在背景時停止
+    const stopPolling = startVisiblePolling(
+      () => fetchQuote(),
+      () => pollMsForSymbols([symbol], POLL_MS.STOCK_QUOTE)
+    );
     return () => {
       window.removeEventListener("watchlist_changed", handleSync);
       window.removeEventListener("stock_auth_changed", handleSync);
-      clearInterval(timer);
+      stopPolling();
     };
   }, [symbol, fetchQuote]);
 

@@ -7,6 +7,7 @@ import Badge from "@/components/ui/Badge";
 import Link from "next/link";
 import { formatNumber, formatVolume, getChangeColorClass } from "@/lib/utils";
 import { apiStocks } from "@/lib/api";
+import { POLL_MS, pollMsForSymbols, startVisiblePolling } from "@/lib/visiblePolling";
 import { Search, Sparkles, Flame, Layers, ShoppingBag } from "lucide-react";
 import { Term } from "@/components/ui/TermTooltip";
 import EtfCapitalFlowTracker from "@/components/dashboard/EtfCapitalFlowTracker";
@@ -329,10 +330,15 @@ export default function EtfAndMultiAssetPage() {
     };
 
     fetchTabAssets();
-    const timer = setInterval(fetchTabAssets, 30000);
+    const stopPolling = startVisiblePolling(fetchTabAssets, () =>
+      pollMsForSymbols(
+        (ASSET_CATEGORIES[activeTab]?.items ?? []).map((item) => item.symbol),
+        POLL_MS.ETF
+      )
+    );
     return () => {
       alive = false;
-      clearInterval(timer);
+      stopPolling();
     };
   }, [activeTab]);
 

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { apiStocks } from "@/lib/api";
 import { isTwMarketTradingHours } from "@/lib/marketHours";
+import { POLL_MS, startVisiblePolling } from "@/lib/visiblePolling";
 import { formatNumber } from "@/lib/utils";
 import { TrendingUp, TrendingDown, PauseCircle } from "lucide-react";
 
@@ -44,7 +45,7 @@ export default function LiveTickerTape() {
     return () => clearInterval(stateTimer);
   }, []);
 
-  // 啟動時先拉取一次最新/收盤報價；僅於交易期間才啟用每 8 秒即時輪詢
+  // 啟動時先拉取一次最新/收盤報價；僅於交易期間每 20 秒輪詢，分頁在背景時停止
   useEffect(() => {
     let mounted = true;
     const fetchAll = async () => {
@@ -78,10 +79,10 @@ export default function LiveTickerTape() {
       };
     }
 
-    const timer = setInterval(fetchAll, 8000);
+    const stopPolling = startVisiblePolling(fetchAll, POLL_MS.TICKER_TAPE);
     return () => {
       mounted = false;
-      clearInterval(timer);
+      stopPolling();
     };
   }, [isTrading]);
 

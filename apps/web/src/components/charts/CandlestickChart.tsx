@@ -18,6 +18,7 @@ import {
 import { DrawingLayer, DrawingToolbar, useDrawings, type BarInfo } from "@/components/charts/ChartDrawings";
 import LoadingSkeleton from "@/components/ui/LoadingSkeleton";
 import { apiStocks } from "@/lib/api";
+import { POLL_MS, pollMsForSymbols, startVisiblePolling } from "@/lib/visiblePolling";
 import { InfoTip } from "@/components/ui/TermTooltip";
 import { Activity, CandlestickChart as CandlestickIcon } from "lucide-react";
 
@@ -689,11 +690,12 @@ function CandlestickChartInner({
     fetchData();
 
     // 盤中/短期刻度自動背景定時同步，無需手動 F5 刷新
-    let refreshTimer: any = null;
+    let stopPolling: (() => void) | null = null;
     if (['1m', '5m', '15m', '30m', '60m', '1d', '5d'].includes(activePeriod)) {
-      refreshTimer = setInterval(() => {
-        fetchData(true);
-      }, 5000);
+      stopPolling = startVisiblePolling(
+        () => fetchData(true),
+        () => pollMsForSymbols([symbol], POLL_MS.CHART)
+      );
     }
 
     const handleResize = (width: number, height: number) => {
@@ -714,7 +716,7 @@ function CandlestickChartInner({
     }
 
     return () => {
-      if (refreshTimer) clearInterval(refreshTimer);
+      stopPolling?.();
       setOverlay(null);
       upperTrendRef.current = null;
       lowerTrendRef.current = null;
