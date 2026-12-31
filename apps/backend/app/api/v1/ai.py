@@ -3,6 +3,8 @@ from typing import Optional
 from app.models.schemas import AIAnalysisRequest, AIAnalysisResponse
 from app.services.gemini import gemini_service
 from app.api.v1.quant import get_full_analysis
+from app.api.v1.simulator import own_portfolio
+from app.core.auth import AuthUser, get_current_user
 from app.core.deps import get_db
 from datetime import datetime
 
@@ -145,16 +147,13 @@ async def analyze_stock(symbol: str, req: AIAnalysisRequest = None, authorizatio
             raise HTTPException(status_code=500, detail=str(e2))
 
 @router.post("/review/{portfolio_id}")
-async def review_trades(portfolio_id: str, db=Depends(get_db)):
+async def review_trades(portfolio_id: str, user: AuthUser = Depends(get_current_user), db=Depends(get_db)):
+    portfolio = own_portfolio(db, portfolio_id, user.id)
     res_t = db.table("sim_transactions").select("*").eq("portfolio_id", portfolio_id).execute()
-    res_p = db.table("sim_portfolios").select("*").eq("id", portfolio_id).execute()
-    
-    if not res_p.data:
-        raise HTTPException(status_code=404, detail="Portfolio not found")
-        
+
     review = await gemini_service.review_trades(
         transactions=res_t.data,
-        portfolio=res_p.data[0]
+        portfolio=portfolio
     )
     
     return {"review": review}

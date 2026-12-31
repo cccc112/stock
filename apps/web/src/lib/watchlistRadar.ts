@@ -352,7 +352,6 @@ export async function runWatchlistRadarScan(): Promise<RadarAlertEvent[]> {
             },
             body: JSON.stringify({
             type: "radar",
-            mode: "broadcast",
             data: {
               symbol: ev.symbol,
               name: ev.name,

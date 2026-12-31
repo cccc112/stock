@@ -141,6 +141,17 @@ export const apiPortfolio = {
   deleteHolding: (symbol: string) => api.delete(`/portfolio/holdings/${symbol}`),
 };
 
+export interface LineLinkStatus {
+  linked: boolean;
+  linked_at?: string | null;
+}
+
+export const apiLine = {
+  getLink: () => api.get<LineLinkStatus>('/line/link'),
+  createBindCode: () => api.post<{ code: string; expires_in: number }>('/line/bind-code'),
+  unlink: () => api.delete<LineLinkStatus>('/line/link'),
+};
+
 export const apiQuant = {
   getAnalysis: (symbol: string) => api.get(`/quant/${symbol}/analysis`),
   getVAP: (symbol: string) => api.get(`/quant/${symbol}/vap`),

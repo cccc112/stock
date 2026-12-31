@@ -11,12 +11,14 @@ import SimulatorPage from "@/app/simulator/page";
 import { Plus } from "lucide-react";
 import { apiPortfolio } from "@/lib/api";
 import { saveSyncedRealHoldings } from "@/lib/holdingsSync";
+import { requestLoginModal } from "@/hooks/useAuth";
 
 export default function PortfolioPage() {
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [holdings, setHoldings] = useState<any[]>([]);
   const [summary, setSummary] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [needsLogin, setNeedsLogin] = useState(false);
 
   const fetchHoldings = async () => {
     try {
@@ -27,8 +29,15 @@ export default function PortfolioPage() {
       setHoldings(holdingsRes.data);
       saveSyncedRealHoldings(holdingsRes.data);
       setSummary(summaryRes.data);
+      setNeedsLogin(false);
     } catch (e) {
-      console.error(e);
+      if ((e as { response?: { status?: number } })?.response?.status === 401) {
+        setNeedsLogin(true);
+        setHoldings([]);
+        setSummary(null);
+      } else {
+        console.error(e);
+      }
     } finally {
       setLoading(false);
     }
@@ -36,6 +45,9 @@ export default function PortfolioPage() {
 
   useEffect(() => {
     fetchHoldings();
+    // 登入、登出或換帳號後重新讀取，畫面上不留前一個帳號的持股
+    window.addEventListener("stock_auth_changed", fetchHoldings);
+    return () => window.removeEventListener("stock_auth_changed", fetchHoldings);
   }, []);
 
   return (
@@ -64,6 +76,11 @@ export default function PortfolioPage() {
                 <Card className="min-h-[360px]">
                   {loading ? (
                     <div className="text-center py-12 text-secondary">載入中...</div>
+                  ) : needsLogin ? (
+                    <div className="text-center py-12 text-secondary space-y-3">
+                      <p>請登入 Google 帳號查看您自己的持股</p>
+                      <Button onClick={requestLoginModal}>登入</Button>
+                    </div>
                   ) : (
                     <HoldingTable holdings={holdings} onUpdate={fetchHoldings} />
                   )}

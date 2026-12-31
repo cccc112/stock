@@ -3,6 +3,7 @@ import {
   createRadarAlertFlexCard,
   RadarSignalData,
 } from "@/lib/line/flexCards";
+import { getOwnLineLink } from "@/lib/line/accountLink";
 import { authorizeLineDispatch } from "@/lib/line/security";
 
 export const dynamic = "force-dynamic";
@@ -281,19 +282,34 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const mode = body.mode || "broadcast";
+    const mode = auth.actor === "server" ? body.mode || "broadcast" : "push";
 
-    // 一般使用者僅允許發送結構化股票雷達卡片至 broadcast，嚴禁自訂任意文字或針對單一 userId 推播
+    // 一般使用者僅允許發送結構化股票雷達卡片，且只會送到自己綁定的 LINE，不能指定收件人或群發
+    let ownLineUserId = "";
     if (auth.actor !== "server") {
-      if (body.type !== "radar" || !body.data || mode !== "broadcast") {
+      if (body.type !== "radar" || !body.data) {
         return NextResponse.json(
           {
             success: false,
-            error: "一般使用者僅能透過系統雷達卡片推播，禁止自訂任意群發內容",
+            error: "一般使用者僅能透過系統雷達卡片推播，禁止自訂任意內容",
           },
           { status: 403 }
         );
       }
+      const link = await getOwnLineLink(req.headers.get("authorization"));
+      if (link.status === "unavailable") {
+        return NextResponse.json(
+          { success: false, code: "LINK_UNAVAILABLE", error: "目前無法確認您的 LINE 綁定狀態，請稍後再試" },
+          { status: 503 }
+        );
+      }
+      if (link.status === "not_linked") {
+        return NextResponse.json(
+          { success: false, code: "LINE_NOT_LINKED", error: "請先到「智慧警報」頁綁定您的 LINE，通知只會傳給您本人" },
+          { status: 409 }
+        );
+      }
+      ownLineUserId = link.lineUserId;
     }
 
     const targetUserId = body.to || body.userId;
@@ -331,7 +347,10 @@ export async function POST(req: NextRequest) {
     let endpoint = "https://api.line.me/v2/bot/message/broadcast";
     let payload: any = { messages };
 
-    if (auth.actor === "server" && mode === "push") {
+    if (ownLineUserId) {
+      endpoint = "https://api.line.me/v2/bot/message/push";
+      payload = { to: ownLineUserId, messages };
+    } else if (auth.actor === "server" && mode === "push") {
       if (!targetUserId || typeof targetUserId !== "string") {
         return NextResponse.json(
           { success: false, error: "push 模式必須提供 to (LINE userId)" },

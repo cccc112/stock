@@ -23,6 +23,13 @@ function scopedKey(base: string): string {
   return ns === "default" ? base : `${base}_${ns}`;
 }
 
+/** 寫入目前帳號的快取；登入時一併清掉不分帳號的舊快取，避免同一台電腦換帳號後看到別人的持股 */
+function writeScoped(base: string, serialized: string): void {
+  const key = scopedKey(base);
+  localStorage.setItem(key, serialized);
+  if (key !== base) localStorage.removeItem(base);
+}
+
 function normalizeHolding(raw: Record<string, unknown>, source: "real" | "simulator"): SyncedHolding | null {
   const symbol = String(raw?.symbol || "").trim().toUpperCase();
   const shares = Number(raw?.shares ?? raw?.qty ?? 0);
@@ -52,10 +59,7 @@ export function saveSyncedRealHoldings(holdings: Record<string, unknown>[]): voi
     const clean = holdings
       .map((h) => normalizeHolding(h, "real"))
       .filter((x): x is SyncedHolding => Boolean(x));
-    const serialized = JSON.stringify(clean);
-    localStorage.setItem(scopedKey(KEY_REAL), serialized);
-    // 同步保存一份於 default key，避免登入狀態切換時瞬間讀空
-    localStorage.setItem(KEY_REAL, serialized);
+    writeScoped(KEY_REAL, JSON.stringify(clean));
   } catch {}
 }
 
@@ -70,9 +74,7 @@ export function saveSyncedSimHoldings(portfolios: { holdings?: Record<string, un
         if (mapped) all.push(mapped);
       }
     }
-    const serialized = JSON.stringify(all);
-    localStorage.setItem(scopedKey(KEY_SIM), serialized);
-    localStorage.setItem(KEY_SIM, serialized);
+    writeScoped(KEY_SIM, JSON.stringify(all));
   } catch {}
 }
 
@@ -143,11 +145,9 @@ export function getSyncedHoldings(): SyncedHolding[] {
     } catch {}
   };
 
-  // 真實庫存優先，若無則合併模擬庫存；同時相容當前帳號命名空間與 default 備援
+  // 真實庫存優先，若無則合併模擬庫存；只讀目前帳號自己的快取
   readList(scopedKey(KEY_REAL));
-  readList(KEY_REAL);
   readList(scopedKey(KEY_SIM));
-  readList(KEY_SIM);
 
   return Array.from(merged.values());
 }

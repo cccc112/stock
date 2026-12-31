@@ -9,11 +9,17 @@ import { formatCurrency, cn } from "@/lib/utils";
 import { Bot } from "lucide-react";
 import { apiSimulator } from "@/lib/api";
 import { saveSyncedSimHoldings } from "@/lib/holdingsSync";
+import { requestLoginModal } from "@/hooks/useAuth";
+
+function isUnauthorized(e: unknown): boolean {
+  return (e as { response?: { status?: number } })?.response?.status === 401;
+}
 
 export default function SimulatorPage() {
   const [aiAutoTrading, setAiAutoTrading] = useState(false);
   const [portfolios, setPortfolios] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [needsLogin, setNeedsLogin] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [newPortName, setNewPortName] = useState('');
   const [newPortInitialCash, setNewPortInitialCash] = useState(1000000);
@@ -27,8 +33,14 @@ export default function SimulatorPage() {
       const list = Array.isArray(res.data) ? res.data : [];
       setPortfolios(list);
       saveSyncedSimHoldings(list);
+      setNeedsLogin(false);
     } catch (e) {
-      console.error(e);
+      if (isUnauthorized(e)) {
+        setNeedsLogin(true);
+        setPortfolios([]);
+      } else {
+        console.error(e);
+      }
     } finally {
       setLoading(false);
     }
@@ -36,6 +48,8 @@ export default function SimulatorPage() {
 
   useEffect(() => {
     fetchPortfolios();
+    window.addEventListener("stock_auth_changed", fetchPortfolios);
+    return () => window.removeEventListener("stock_auth_changed", fetchPortfolios);
   }, []);
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -45,7 +59,12 @@ export default function SimulatorPage() {
       setIsModalOpen(false);
       fetchPortfolios();
     } catch (e) {
-      console.error(e);
+      if (isUnauthorized(e)) {
+        setIsModalOpen(false);
+        requestLoginModal();
+      } else {
+        console.error(e);
+      }
     }
   };
 
@@ -56,7 +75,7 @@ export default function SimulatorPage() {
           <h1 className="text-2xl font-bold">模擬交易</h1>
           <p className="text-secondary text-sm">無風險練習，並讓 AI 協助覆盤您的交易邏輯</p>
         </div>
-        <Button onClick={() => setIsModalOpen(true)}>建立新投資組合</Button>
+        <Button onClick={() => (needsLogin ? requestLoginModal() : setIsModalOpen(true))}>建立新投資組合</Button>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -100,7 +119,9 @@ export default function SimulatorPage() {
                 </div>
               </>
             ) : (
-              <div className="text-secondary text-sm">請建立投資組合</div>
+              <div className="text-secondary text-sm">
+                {needsLogin ? "請先登入 Google 帳號，模擬組合會存在您自己的帳號" : "請建立投資組合"}
+              </div>
             )}
           </Card>
 

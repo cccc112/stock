@@ -78,6 +78,21 @@ ALTER TABLE alerts ALTER COLUMN condition TYPE TEXT;
 ALTER TABLE sim_transactions ADD COLUMN IF NOT EXISTS reason TEXT;
 ALTER TABLE portfolio_transactions ADD COLUMN IF NOT EXISTS user_id VARCHAR(120) NOT NULL DEFAULT 'public';
 CREATE INDEX IF NOT EXISTS idx_portfolio_tx_user ON portfolio_transactions(user_id);
+ALTER TABLE sim_portfolios ADD COLUMN IF NOT EXISTS user_id VARCHAR(120) NOT NULL DEFAULT 'public';
+CREATE INDEX IF NOT EXISTS idx_sim_portfolios_user ON sim_portfolios(user_id);
+
+-- ================= LINE 帳號連結（一個網站帳號對應一個 LINE 帳號） =================
+CREATE TABLE IF NOT EXISTS line_links (
+  user_id       VARCHAR(120) PRIMARY KEY,
+  line_user_id  VARCHAR(64) NOT NULL UNIQUE,
+  linked_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS line_bind_codes (
+  user_id     VARCHAR(120) PRIMARY KEY,
+  code        VARCHAR(16) NOT NULL UNIQUE,
+  expires_at  TIMESTAMPTZ NOT NULL
+);
 
 -- ================= 個人收款（方案 A Portaly 序號 / 方案 C 轉帳回報）與會員權限 =================
 CREATE TABLE IF NOT EXISTS user_memberships (

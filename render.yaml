@@ -22,3 +22,9 @@ services:
       # 格式 postgresql://user:pass@ep-xxx.neon.tech/neondb?sslmode=require ；後端啟動時會自動建表
       - key: DATABASE_URL
         sync: false
+      # Google 登入用的 OAuth Client ID（與 Vercel 的 NEXT_PUBLIC_GOOGLE_CLIENT_ID 相同）。未設定時所有登入都不會通過
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      # LINE 帳號連結密鑰（與 Vercel 的 LINE_LINK_SECRET 相同的一串亂數）。未設定時 LINE 綁定功能停用
+      - key: LINE_LINK_SECRET
+        sync: false

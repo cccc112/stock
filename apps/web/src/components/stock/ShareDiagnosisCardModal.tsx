@@ -295,7 +295,6 @@ export default function ShareDiagnosisCardModal({
         },
         body: JSON.stringify({
           type: "radar",
-          mode: "broadcast",
           data: {
             symbol,
             name,
@@ -311,7 +310,7 @@ export default function ShareDiagnosisCardModal({
       });
       const data = await res.json();
       if (data?.success) {
-        setPushMsg("✅ 已將此股 AI 體檢卡片主動推播至 LINE！");
+        setPushMsg("✅ 已將此股 AI 體檢卡片傳到您的 LINE！");
       } else {
         setPushMsg(`⚠️ ${data?.error || "推播失敗"}`);
       }
@@ -392,7 +391,7 @@ export default function ShareDiagnosisCardModal({
                 className="flex-1 py-2.5 px-3 rounded-xl bg-[#06C755] hover:bg-[#05b34c] text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-all active:scale-95 disabled:opacity-60"
               >
                 {pushingLine ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
-                <span>推播至 LINE</span>
+                <span>傳到我的 LINE</span>
               </button>
             </div>
           </div>
