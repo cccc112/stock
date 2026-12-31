@@ -1,4 +1,5 @@
 import ast
+import asyncio
 import importlib
 from pathlib import Path
 import sys
@@ -244,6 +245,24 @@ class SecurityHardeningTests(unittest.TestCase):
         )
         self.assertNotIn("contact_email", sanitized)
         self.assertEqual(sanitized["account_last5"], "**345")
+
+    def test_billing_switch_blocks_new_payments_by_default(self):
+        billing = importlib.import_module("app.api.v1.billing")
+        cfg_mod = importlib.import_module("app.core.config")
+        http_exc = sys.modules["fastapi"].HTTPException
+
+        orig_get_settings = billing.get_settings
+        try:
+            billing.get_settings = lambda: cfg_mod.Settings(billing_enabled=False)
+            for endpoint in (billing.redeem_code, billing.submit_manual_payment_report):
+                with self.assertRaises(http_exc) as ctx:
+                    asyncio.run(endpoint(body=None, user=None, db=None))
+                self.assertEqual(ctx.exception.status_code, 403)
+
+            billing.get_settings = lambda: cfg_mod.Settings(billing_enabled=True)
+            billing._require_billing_enabled()
+        finally:
+            billing.get_settings = orig_get_settings
 
     def test_portfolio_auth_and_tenant_scoping(self):
         portfolio_src = (BACKEND_ROOT / "app" / "api" / "v1" / "portfolio.py").read_text(encoding="utf-8")

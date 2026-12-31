@@ -1,6 +1,7 @@
 /**
  * LINE Messaging API - Flex Message 互動式卡片生成器
  */
+import { BILLING_ENABLED } from "@/lib/billingFlag";
 
 export interface RadarSignalData {
   symbol: string;
@@ -48,7 +49,7 @@ export function createRadarAlertFlexCard(data: RadarSignalData) {
               },
               {
                 type: "text",
-                text: "14天Pro試用",
+                text: BILLING_ENABLED ? "14天Pro試用" : "免費開放",
                 color: "#10b981",
                 weight: "bold",
                 size: "xxs",
@@ -300,7 +301,9 @@ export function createPostMarketFlexCard(topBuys: { symbol: string; name: string
 export function createWelcomeFlexCard(bindingCode: string) {
   return {
     type: "flex",
-    altText: "歡迎加入 AI Stock Monitor！已為您開通 14 天 Pro 盤中即時雷達試用",
+    altText: BILLING_ENABLED
+      ? "歡迎加入 AI Stock Monitor！已為您開通 14 天 Pro 盤中即時雷達試用"
+      : "歡迎加入 AI Stock Monitor！盤中即時雷達免費開放使用",
     contents: {
       type: "bubble",
       size: "kilo",
@@ -319,7 +322,7 @@ export function createWelcomeFlexCard(bindingCode: string) {
           },
           {
             type: "text",
-            text: "已啟用 14 天 Pro 盤中雷達",
+            text: BILLING_ENABLED ? "已啟用 14 天 Pro 盤中雷達" : "盤中雷達免費開放",
             weight: "bold",
             size: "xl",
             color: "#f8fafc",

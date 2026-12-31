@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { buildPeriodicalPaymentParams, DEFAULT_ECPAY_CONFIG } from "@/lib/ecpay";
+import { BILLING_DISABLED_MESSAGE, BILLING_ENABLED } from "@/lib/billingFlag";
 import { getTaipeiClock } from "@/lib/marketHours";
 import { buildNewebPayCardParams, getNewebPayConfig } from "@/lib/newebpay";
 import {
@@ -129,6 +130,10 @@ function getManualPaymentConfig() {
 }
 
 export async function GET() {
+  if (!BILLING_ENABLED) {
+    return NextResponse.json({ success: true, billingEnabled: false, message: BILLING_DISABLED_MESSAGE });
+  }
+
   const stdLink = resolveHostedCheckoutUrl("standard") || null;
   const proLink = resolveHostedCheckoutUrl("pro") || null;
   const manualPayment = getManualPaymentConfig();
@@ -145,6 +150,13 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
+  if (!BILLING_ENABLED) {
+    return NextResponse.json(
+      { success: false, billingEnabled: false, error: BILLING_DISABLED_MESSAGE },
+      { status: 403 }
+    );
+  }
+
   try {
     const origin =
       req.headers.get("origin") ||

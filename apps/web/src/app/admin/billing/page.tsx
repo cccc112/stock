@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback } from "react";
 import Card from "@/components/ui/Card";
 import { apiBilling, apiErrorMessage } from "@/lib/api";
+import { BILLING_ENABLED } from "@/lib/billingFlag";
 import {
   ShieldCheck,
   KeyRound,
@@ -46,6 +47,23 @@ interface ReportItem {
 }
 
 export default function AdminBillingPage() {
+  if (!BILLING_ENABLED) {
+    return (
+      <div className="max-w-md mx-auto py-16 animate-fade-in">
+        <Card className="p-6 space-y-2">
+          <h1 className="text-base font-bold text-primary">收款管理目前停用</h1>
+          <p className="text-xs text-secondary leading-relaxed">
+            全站功能免費開放中，不受理付款與序號兌換。
+          </p>
+        </Card>
+      </div>
+    );
+  }
+
+  return <BillingConsole />;
+}
+
+function BillingConsole() {
   const [adminKey, setAdminKey] = useState("");
   const [authed, setAuthed] = useState(false);
   const [authError, setAuthError] = useState("");

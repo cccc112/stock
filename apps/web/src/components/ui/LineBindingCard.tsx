@@ -25,6 +25,7 @@ import {
 import { getCurrentUserNamespace, requestLoginModal } from "@/hooks/useAuth";
 import { refreshSyncedHoldingsFromApi } from "@/lib/holdingsSync";
 import { apiBilling, apiErrorMessage } from "@/lib/api";
+import { BILLING_ENABLED } from "@/lib/billingFlag";
 
 interface LineBindingCardProps {
   compact?: boolean;
@@ -139,7 +140,7 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
   const [notifyFeedback, setNotifyFeedback] = useState<string>("");
 
   const syncServerMembership = useCallback(async (key: string) => {
-    if (!key) return;
+    if (!BILLING_ENABLED || !key) return;
     try {
       const [statusRes, reportsRes] = await Promise.allSettled([
         apiBilling.getStatus(key),
@@ -202,7 +203,7 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
       try {
         const savedLog = localStorage.getItem("last_line_auto_push_log");
         if (savedLog) setLastPushLog(JSON.parse(savedLog));
-        const savedVip = localStorage.getItem("omnitick_vip_status");
+        const savedVip = BILLING_ENABLED ? localStorage.getItem("omnitick_vip_status") : null;
         if (savedVip) setVipStatus(JSON.parse(savedVip));
       } catch {}
 
@@ -238,20 +239,22 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
       })
       .catch(() => {});
 
-    fetch("/api/payment/subscribe")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (alive && data?.provider) {
-          setGatewayStatus({
-            provider: data.provider,
-            mode: data.mode === "production" ? "production" : "sandbox",
-            label: data.label || "",
-            portalyLinks: data.portalyLinks,
-            manualPayment: data.manualPayment,
-          });
-        }
-      })
-      .catch(() => {});
+    if (BILLING_ENABLED) {
+      fetch("/api/payment/subscribe")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (alive && data?.provider) {
+            setGatewayStatus({
+              provider: data.provider,
+              mode: data.mode === "production" ? "production" : "sandbox",
+              label: data.label || "",
+              portalyLinks: data.portalyLinks,
+              manualPayment: data.manualPayment,
+            });
+          }
+        })
+        .catch(() => {});
+    }
 
     return () => {
       alive = false;
@@ -524,7 +527,7 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
                   </span>
                 ) : (
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center gap-1">
-                    <Sparkles size={11} /> 14 天免費 Pro 體驗
+                    <Sparkles size={11} /> {BILLING_ENABLED ? "14 天免費 Pro 體驗" : "全功能免費開放"}
                   </span>
                 )}
                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center gap-1 font-mono">
@@ -663,7 +666,7 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
         </div>
 
         {/* 線上刷卡方案定價與結帳區 */}
-        {!compact && (
+        {BILLING_ENABLED && !compact && (
           <div className="mt-4 pt-4 border-t border-[var(--border)] space-y-3">
             {paymentSuccessNotice && (
               <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-xs font-bold text-emerald-300">
@@ -764,7 +767,7 @@ export default function LineBindingCard({ compact = false }: LineBindingCardProp
       </Card>
 
       {/* ★ 多元收款與序號兌換收銀台彈窗 (方案 A: Portaly / 方案 C: 銀行轉帳・街口・LINE Pay / 序號兌換) ★ */}
-      {checkoutPlan && (
+      {BILLING_ENABLED && checkoutPlan && (
         <div
           className="fixed inset-0 z-[100] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in"
           onClick={() => setCheckoutPlan(null)}

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
+import { BILLING_ENABLED } from "@/lib/billingFlag";
 import {
   createWelcomeFlexCard,
   createRadarAlertFlexCard,
@@ -269,7 +270,11 @@ export async function POST(req: NextRequest) {
           await replyLineMessage(replyToken, [
             {
               type: "text",
-              text: `【綁定成功】\n您的 LINE 帳號已完成 OmniTick 網頁戰情室連動（綁定碼：${code}）。\n已為您啟動 14 天 Pro 盤中量化雷達即時推播權限！`,
+              text: `【綁定成功】\n您的 LINE 帳號已完成 OmniTick 網頁戰情室連動（綁定碼：${code}）。\n${
+                BILLING_ENABLED
+                  ? "已為您啟動 14 天 Pro 盤中量化雷達即時推播權限！"
+                  : "盤中量化雷達即時推播已啟用，全功能免費開放。"
+              }`,
             },
           ]);
           continue;
